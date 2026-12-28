@@ -278,6 +278,27 @@ def loss_of_function_call(gene: str, organism: str | None,
     return identity >= rule["min_identity"]
 
 
+def _is_exact(hit) -> bool:
+    """True only for a single, ungapped alignment identical over the whole reference.
+
+    HYDRA-WIN PATCH 20: identity and coverage alone were the whole test, and
+    merge_hsps groups HSPs by (query, subject, strand) - not by reading frame.
+    A gene carrying a frameshift or a short insertion splits into two blastx
+    HSPs that are each 100% identical and together cover the reference end to
+    end, so the merged hit reported identity 100.0, coverage 100.0 and
+    n_hsps 2. That satisfied the test, and a frameshifted pseudogene was
+    reported EXACTX / COMPLETE under the exact allele name - for blaKPC-2, an
+    identical-to-reference carbapenemase that does not work. EXACTX is
+    AMRFinderPlus's claim that the protein matches a known allele exactly, and
+    a protein interrupted in two frames matches nothing exactly. A genuine
+    exact match is one ungapped block, so requiring that costs nothing.
+    """
+    return (hit.n_hsps == 1
+            and hit.gaps == 0
+            and hit.identity_pct >= 99.999
+            and hit.coverage_pct >= 99.999)
+
+
 class ProteinScreener:
     """AMRFinderPlus-equivalent translated search plus point-mutation calling."""
 
@@ -635,7 +656,7 @@ class ProteinScreener:
                 if hit.identity_pct < thresholds.protein_min_identity:
                     continue
             else:
-                exact = hit.identity_pct >= 99.999 and hit.coverage_pct >= 99.999
+                exact = _is_exact(hit)
                 parts = fusions.get(accession) if int(meta.get("fusion_total") or 1) > 1 else None
                 if parts:
                     # A fusion protein is named by every part (aac(6')-Ie/aph(2'')-Ia),
@@ -670,7 +691,7 @@ class ProteinScreener:
             )
             hits: list[Hit] = []
             for merged_hit, piece, meta, assignment in entries:
-                exact = merged_hit.identity_pct >= 99.999 and merged_hit.coverage_pct >= 99.999
+                exact = _is_exact(merged_hit)
                 partial = merged_hit.coverage_pct < thresholds.protein_min_coverage
                 if partial and merged_hit.coverage_pct < thresholds.protein_partial_coverage:
                     continue
@@ -691,6 +712,11 @@ class ProteinScreener:
                     gene = assignment.symbol
                 if assignment is not None and assignment.name:
                     product = assignment.name
+                if merged_hit.n_hsps > 1:
+                    blocks = (f"the reference aligns in {merged_hit.n_hsps} blocks, "
+                              f"so this is not an exact allele match: the gene may "
+                              f"carry a frameshift or an insertion")
+                    note = f"{note}; {blocks}" if note else blocks
                 hits.append(Hit(
                     sample=sample, database="protein",
                     gene=gene, closest=closest, note=note,

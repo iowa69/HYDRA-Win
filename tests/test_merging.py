@@ -137,3 +137,50 @@ def test_every_vendored_patch_is_recorded_and_every_record_is_real():
     # Entries 1 and 2 predate the numbered comments and describe whole files.
     assert recorded - in_code <= {1, 2}, (
         f"recorded in VENDORED.txt but not in the code: {sorted(recorded - in_code)}")
+
+
+def _kpc_hsp(qstart, qend, sstart, send):
+    """One blastx HSP of blaKPC-2, identical to the reference over its span."""
+    from hydra_amr.engines.blast import Hsp
+
+    length = send - sstart + 1
+    return Hsp(qseqid="c1", sseqid="blaKPC-2", pident=100.0, length=length,
+               mismatch=0, gapopen=0, qstart=qstart, qend=qend,
+               sstart=sstart, send=send, evalue=1e-99, bitscore=length * 2.0,
+               slen=293, qlen=5000, gaps=0, nident=length, strand="+",
+               qseq="A" * length, sseq="A" * length)
+
+
+def test_a_gene_split_across_two_reading_frames_is_not_an_exact_allele():
+    """merge_hsps groups by (query, subject, strand), not by reading frame.
+
+    A gene carrying a frameshift splits into two blastx HSPs that are each 100%
+    identical and together cover the reference end to end, so the merged hit
+    carries identity 100.0, coverage 100.0 and n_hsps 2. Testing only identity
+    and coverage therefore called it EXACTX / COMPLETE under the exact allele
+    name - for blaKPC-2, an identical-to-reference carbapenemase that does not
+    work.
+    """
+    from hydra_amr.engines.blast import merge_hsps
+    from hydra_amr.engines.protein import _is_exact
+
+    # qstart 101 is frame 2 and qstart 552 is frame 3: a genuine frameshift.
+    assert (101 - 1) % 3 != (552 - 1) % 3
+    split = merge_hsps([_kpc_hsp(101, 550, 1, 150), _kpc_hsp(552, 1000, 151, 293)],
+                       query_scale=3.0)[0]
+
+    assert split.n_hsps == 2
+    assert split.identity_pct >= 99.999 and split.coverage_pct >= 99.999, \
+        "the merged hit really does look perfect on identity and coverage alone"
+    assert not _is_exact(split), "two frames is not an exact allele match"
+
+
+def test_a_single_clean_block_is_still_an_exact_allele():
+    """The fix must not cost the EXACTX call it was protecting."""
+    from hydra_amr.engines.blast import merge_hsps
+    from hydra_amr.engines.protein import _is_exact
+
+    whole = merge_hsps([_kpc_hsp(101, 979, 1, 293)], query_scale=3.0)[0]
+
+    assert whole.n_hsps == 1
+    assert _is_exact(whole)
