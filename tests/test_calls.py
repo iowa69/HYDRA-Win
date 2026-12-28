@@ -311,14 +311,54 @@ def test_the_verdict_sits_next_to_the_gene_name(tmp_path):
     assert header[header.index("Gene") + 1] == "Confident call"
 
 
-def test_a_sheet_without_amr_hits_has_no_verdict_column(tmp_path):
+def test_every_gene_sheet_carries_a_verdict_column(tmp_path):
+    """Virulence and plasmid genes are judged like AMR genes.
+
+    They used to be listed raw: a 61%-covered fragment and a contig-end hit
+    read as detections, and the only clue was the Resolution column far to the
+    right. Point mutations keep no verdict column - upstream never demotes a
+    POINT hit, so the bar does not apply to them.
+    """
     path, _ = _summary(tmp_path, _with_megares_only())
-    for sheet in ("Virulence", "Plasmids", "Point_mutations"):
-        header = [c.value for c in load_workbook(path)[sheet][1]]
-        assert "Confident call" not in header, sheet
+    wb = load_workbook(path)
+    for sheet in ("AMR_genes", "Virulence", "Plasmids"):
+        header = [c.value for c in wb[sheet][1]]
+        assert header[header.index("Gene") + 1] == "Confident call", sheet
+    assert "Confident call" not in [c.value for c in wb["Point_mutations"][1]]
 
 
 def test_a_reason_rounds_its_percentage():
     verdict = calls.judge([_hit("g", "ncbi", "sul1", start=1, end=530, coverage=63.7681,
                                 resolution="PARTIAL")])
     assert verdict.reason == "partial: 63.8% of the reference gene"
+
+
+def test_a_replicon_plasmidfinder_reports_is_counted(tmp_path):
+    """Automatic means each catalogue's own tool, not AMRFinderPlus everywhere.
+
+    A real IncHI2A replicon covering 81% of its reference clears
+    PlasmidFinder's own 60% coverage default comfortably, so PlasmidFinder
+    reports it. Judging it against AMRFinderPlus's 90% instead put it on the
+    to-check list, making HYDRA-Win stricter than the tool it mimics.
+    """
+    from hydra_win import excel
+
+    bar = excel.tool_bar(excel.PLASMID, calls.AUTOMATIC)
+    assert bar.coverage == 60.0
+    # The engine marks it PARTIAL because one global 90% boundary is applied to
+    # every nucleotide database; PlasmidFinder draws no such line.
+    hit = _hit("g", "plasmidfinder", "IncHI2A_1", start=1, end=550,
+               coverage=81.0, identity=100.0, element_type="PLASMID",
+               resolution="PARTIAL")
+    assert calls.judge([hit], bar).confident
+
+    # Below PlasmidFinder's own floor it is still a partial replicon to check.
+    thin = _hit("g", "plasmidfinder", "IncHI2A_1", start=1, end=400,
+                coverage=55.0, identity=100.0, element_type="PLASMID",
+                resolution="PARTIAL")
+    assert not calls.judge([thin], bar).confident
+
+    # The same shortfall in an AMR gene is still a partial gene to check,
+    # and a coverage the user sets applies to every category.
+    assert not calls.judge([hit], calls.AUTOMATIC).confident
+    assert excel.tool_bar(excel.PLASMID, calls.Bar(coverage=95.0)).coverage == 95.0

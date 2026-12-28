@@ -67,6 +67,13 @@ class Bar:
     coverage: float = CONFIDENT_COVERAGE
     #: Also count genes only catalogues other than AMRFinderPlus report.
     other_catalogues: bool = False
+    #: Whether a PARTIAL call can still be counted when it clears *coverage*.
+    #: COMPLETE vs PARTIAL is AMRFinderPlus's own distinction, drawn at 90% of
+    #: the reference, and the engine applies that one boundary to every
+    #: nucleotide database. PlasmidFinder and abricate have no such concept and
+    #: report on coverage alone, so for their catalogues the coverage floor is
+    #: the whole rule and the flag would otherwise veto it.
+    partial_counts: bool = False
 
 
 AUTOMATIC = Bar()
@@ -190,7 +197,8 @@ def required_identity(hit: Hit, bar: Bar = AUTOMATIC) -> float:
 
 def _clears(hit: Hit, bar: Bar) -> bool:
     return (not _contig_end(hit) and hit.resolution not in NOT_ESTABLISHED
-            and hit.resolution != "PARTIAL" and not inserted_bases(hit)
+            and (bar.partial_counts or hit.resolution != "PARTIAL")
+            and not inserted_bases(hit)
             and float(hit.identity_pct) >= required_identity(hit, bar)
             and float(hit.coverage_pct) >= bar.coverage)
 

@@ -479,16 +479,23 @@ TO_CHECK_TITLE = "AMR genes to check (below the confident-call bar)"
 OTHER_TITLE = "AMR genes in other catalogues only (not counted)"
 
 
-def amr_verdicts(hits: Sequence[Hit], bar: confidence.Bar = confidence.AUTOMATIC
+#: The categories a gene bar can be applied to. AMR and stress genes are judged
+#: against AMRFinderPlus's rules; virulence and plasmid calls have no protein
+#: search behind them, so they are judged on the search cut-offs alone.
+JUDGED_CATEGORIES = (AMR, STRESS, VIRULENCE, PLASMID)
+
+
+def amr_verdicts(hits: Sequence[Hit], bar: confidence.Bar = confidence.AUTOMATIC,
+                 cats: Sequence[str] = (AMR,)
                  ) -> list[tuple["Locus", confidence.Verdict]]:
-    """Every primary AMR gene locus among *hits* (one sample), judged once."""
+    """Every primary gene locus of *cats* among *hits* (one sample), judged once."""
     out = []
     for lc in group_loci(list(hits)):
         # A redundant call that found no home becomes its own locus with the
-        # flag unset. It is still an AMR gene the reader must see, so it is
-        # judged like any other instead of falling off both sheets.
-        if lc.category == AMR and (lc.primary.primary
-                                   or not any(c.primary for c in lc.calls)):
+        # flag unset. It is still a gene the reader must see, so it is judged
+        # like any other instead of falling off both sheets.
+        if lc.category in cats and (lc.primary.primary
+                                    or not any(c.primary for c in lc.calls)):
             # The call shown is judged first: a stop codon the protein search
             # found must not be outvoted by a nucleotide match made primary.
             shown = lc.shown
@@ -499,8 +506,11 @@ def amr_verdicts(hits: Sequence[Hit], bar: confidence.Bar = confidence.AUTOMATIC
 
 def verdict_text(locus: "Locus", verdict: confidence.Verdict,
                  bar: confidence.Bar = confidence.AUTOMATIC) -> str:
-    """The Confident call cell of one AMR locus."""
-    if not confidence.is_reported(locus.calls, bar):
+    """The Confident call cell of one locus."""
+    # Only an AMR or stress gene can be one AMRFinderPlus declines to report;
+    # VFDB and PlasmidFinder have no protein search behind them, so asking the
+    # question of a virulence gene would label every one of them "not counted".
+    if locus.category in (AMR, STRESS) and not confidence.is_reported(locus.calls, bar):
         return confidence.NOT_COUNTED
     if verdict.confident:
         return "confident" + (f" ({verdict.evidence})" if verdict.evidence else "")
@@ -523,6 +533,53 @@ def amr_rows(result: SampleResult) -> tuple[list[Hit], list[Hit], dict[int, str]
         else:
             (counted if verdict.confident else check).append(row)
     return sort_hits(counted), sort_hits(check) + sort_hits(other), labels
+
+
+#: What each category's own source tool counts as a call. AMR and stress genes
+#: come from AMRFinderPlus and keep its curated per-family rules; VFDB is
+#: normally run through abricate, and PlasmidFinder publishes its own defaults.
+#: Both are the figures tabulated in docs/how-it-works.md.
+TOOL_BARS = {
+    VIRULENCE: (80.0, 80.0),  # abricate, the usual way VFDB is run
+    PLASMID: (95.0, 60.0),    # PlasmidFinder's own web defaults
+}
+
+
+def tool_bar(cat: str, bar: confidence.Bar) -> confidence.Bar:
+    """*bar* as it applies to *cat*: on Automatic, that category's own tool rule.
+
+    Judging a plasmid replicon against AMRFinderPlus's 90% coverage made
+    HYDRA-Win stricter than PlasmidFinder itself, which asks 60%, so a real
+    IncHI2A replicon that PlasmidFinder reports fell to the to-check list.
+    Automatic is meant to match what each catalogue's own tool would say. A
+    value the user sets is theirs, and still applies to every category.
+    """
+    if cat not in TOOL_BARS:
+        return bar
+    identity, coverage = TOOL_BARS[cat]
+    return replace(
+        bar,
+        identity=bar.identity if bar.identity is not None else identity,
+        coverage=(coverage if bar.coverage == confidence.CONFIDENT_COVERAGE
+                  else bar.coverage),
+        partial_counts=True,
+    )
+
+
+def category_rows(result: SampleResult, cat: str
+                  ) -> tuple[list[Hit], list[Hit], dict[int, str]]:
+    """(genes that clear the bar, genes that do not, id -> Confident call cell).
+
+    One row per locus, as :func:`amr_rows` does for AMR genes. Keep the two
+    lists alive for as long as the labels: they are keyed by id().
+    """
+    counted, check, labels = [], [], {}
+    bar = tool_bar(cat, confidence.bar_of(result))
+    for locus, verdict in amr_verdicts(result.hits, bar, cats=(cat,)):
+        row = replace(locus.shown, primary=True)
+        labels[id(row)] = verdict_text(locus, verdict, bar)
+        (counted if verdict.confident else check).append(row)
+    return sort_hits(counted), sort_hits(check), labels
 
 
 def score_counted_genes(result: SampleResult, known_esbl: frozenset[str] = frozenset()) -> None:
@@ -590,6 +647,9 @@ def primary_genes(result: SampleResult, cat: str) -> list[str]:
     if cat == AMR:
         keep = _confident_amr(result)
         hits = sort_hits(h for h in result.hits if id(h) in keep)
+    elif cat in (STRESS, VIRULENCE, PLASMID):
+        # The same bar the sheet applies, so the figure and the rows agree.
+        hits = category_rows(result, cat)[0]
     else:
         hits = sort_hits(h for h in result.hits if h.primary and category(h) == cat)
     for hit in hits:
@@ -1163,15 +1223,24 @@ def write_genome_workbook(result: SampleResult, path: Path, info: RunInfo | None
     write_genome_summary(ws, result, info)
     ordered = sort_hits(result.hits)
     counted, left_out, labels = amr_rows(result)
+    # Virulence, plasmid and stress genes get the same treatment as AMR genes:
+    # one row per locus under one name, with the verdict beside it. Each list
+    # is kept alive here because its labels are keyed by id().
+    graded = {cat: category_rows(result, cat)
+              for cat in (STRESS, VIRULENCE, PLASMID)}
     for sheet, cats in SHEET_CATEGORIES.items():
         chosen = [h for h in ordered if category(h) in cats]
         if sheet == "AMR_genes":
-            stress = [h for h in chosen if category(h) == STRESS and h.primary]
-            write_hit_table(wb.create_sheet(sheet), counted + stress, with_category=True,
-                            labels=labels)
-            write_hit_table(wb.create_sheet("AMR_to_check"), left_out, labels=labels)
+            stress_ok, stress_check, stress_labels = graded[STRESS]
+            write_hit_table(wb.create_sheet(sheet), counted + stress_ok,
+                            with_category=True, labels={**labels, **stress_labels})
+            write_hit_table(wb.create_sheet("AMR_to_check"), left_out + stress_check,
+                            labels={**labels, **stress_labels})
         elif sheet == "Point_mutations":
             write_hit_table(wb.create_sheet(sheet), chosen, mutations=True)
+        elif cats and cats[0] in graded:
+            ok, check, grade = graded[cats[0]]
+            write_hit_table(wb.create_sheet(sheet), ok + check, labels=grade)
         else:
             write_hit_table(wb.create_sheet(sheet), chosen)
     write_typing(wb.create_sheet("Typing"), result)
