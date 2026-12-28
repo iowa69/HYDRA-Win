@@ -546,8 +546,8 @@ def amr_rows(result: SampleResult) -> tuple[list[Hit], list[Hit], dict[int, str]
 #: normally run through abricate, and PlasmidFinder publishes its own defaults.
 #: Both are the figures tabulated in docs/how-it-works.md.
 TOOL_BARS = {
-    VIRULENCE: (80.0, 80.0),  # abricate, the usual way VFDB is run
-    PLASMID: (95.0, 60.0),    # PlasmidFinder's own web defaults
+    VIRULENCE: (80.0, 80.0, "abricate"),  # abricate, the usual way VFDB is run
+    PLASMID: (95.0, 60.0, "PlasmidFinder"),  # PlasmidFinder's own web defaults
 }
 
 
@@ -562,10 +562,12 @@ def tool_bar(cat: str, bar: confidence.Bar) -> confidence.Bar:
     """
     if cat not in TOOL_BARS:
         return bar
-    identity, coverage = TOOL_BARS[cat]
+    identity, coverage, source = TOOL_BARS[cat]
+    set_by_user = bar.identity is not None
     return replace(
         bar,
-        identity=bar.identity if bar.identity is not None else identity,
+        identity=bar.identity if set_by_user else identity,
+        identity_source="user" if set_by_user else source,
         coverage=(coverage if bar.coverage == confidence.CONFIDENT_COVERAGE
                   else bar.coverage),
         partial_counts=True,
@@ -584,7 +586,13 @@ def category_rows(result: SampleResult, cat: str
     for locus, verdict in amr_verdicts(result.hits, bar, cats=(cat,)):
         row = replace(locus.shown, primary=True)
         labels[id(row)] = verdict_text(locus, verdict, bar)
-        (counted if verdict.confident else check).append(row)
+        # verdict_text asks AMRFinderPlus's opinion of an AMR or stress gene,
+        # so a stress gene only CARD or MEGARes reports is labelled "not
+        # counted" - and must not then be counted. Virulence and plasmid
+        # catalogues are never asked, so the question does not arise for them.
+        reported = (cat not in (AMR, STRESS)
+                    or confidence.is_reported(locus.calls, bar))
+        (counted if verdict.confident and reported else check).append(row)
     return sort_hits(counted), sort_hits(check), labels
 
 
@@ -612,11 +620,18 @@ def confident_labels(hits: Sequence[Hit],
     out: dict[int, str] = {}
     for sample_hits in by_sample.values():
         judged: set[int] = set()
+        spoken: set[int] = set()
         for locus, verdict in amr_verdicts(sample_hits, bar):
             out[id(locus.primary)] = verdict_text(locus, verdict, bar)
+            spoken.add(id(locus.primary))
             judged.update(id(call) for call in locus.calls)
         for hit in sample_hits:
-            if not hit.primary and category(hit) == AMR and id(hit) in judged:
+            # A locus with no primary call speaks for itself, so its own hit
+            # keeps the verdict written above; blanking it here left the gene
+            # showing "-" on All_hits with its verdict nowhere, which is what
+            # judging those loci was meant to prevent.
+            if (not hit.primary and category(hit) == AMR
+                    and id(hit) in judged and id(hit) not in spoken):
                 out[id(hit)] = "-"   # judged with the primary call on its locus
     return out
 
@@ -1419,8 +1434,16 @@ def matrix_data(results: Sequence[SampleResult], cats: Sequence[str]):
     for result in results:
         per = cells.setdefault(result.sample, {})
         bar = confidence.bar_of(result)
+        # Every category the Summary grades is graded here too. Taking the raw
+        # primary hits for virulence and plasmids left "Genes (n)" counting a
+        # locus the Summary had already put on the to-check list, so one
+        # workbook could say 42 on Summary and 43 on Virulence_matrix.
+        graded_here = [c for c in cats if c in (STRESS, VIRULENCE, PLASMID)]
         chosen = [h for h in result.hits
-                  if h.primary and category(h) in cats and category(h) != AMR]
+                  if h.primary and category(h) in cats
+                  and category(h) != AMR and category(h) not in graded_here]
+        for cat in graded_here:
+            chosen += category_rows(result, cat)[0]
         if AMR in cats:
             chosen += amr_rows(result)[0]
         for hit in chosen:

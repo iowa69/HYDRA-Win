@@ -509,3 +509,33 @@ def test_pbp3_is_not_called_wild_type_over_positions_it_never_read(tmp_path,
     category = hinfluenzae._call_beta_lactam(tmp_path / "x.fa", tmp_path,
                                              tmp_path, 1, partial)
     assert category.call == "not determined"
+
+
+def test_epec_is_not_called_when_the_shiga_toxin_result_was_not_read():
+    """An absent StxTyper database is not an absent toxin.
+
+    A missing database gives the stx scheme call="not determined", which left
+    stx_positive False and sent an EHEC down the "eae present, bfpA absent,
+    stx absent -> atypical EPEC" branch - the one pathotype defined by not
+    producing Shiga toxin.
+    """
+    from hydra_amr.records import TypingResult
+    from hydra_amr.typing.organisms import ecoli
+
+    class _Eae:
+        gene, coverage_pct, identity_pct = "eae", 100.0, 99.0
+
+    genes = {"eae": _Eae()}
+    shigella = TypingResult(scheme="shigella", call="-")
+
+    def pathotype(stx_call):
+        return ecoli._pathotype(genes, TypingResult(scheme="stx", call=stx_call),
+                                shigella)
+
+    unread = pathotype("not determined")
+    assert unread.call == "not determined"
+    assert "could not be read" in unread.lineage
+
+    # A toxin looked for and not found still gives the EPEC call.
+    assert pathotype("none detected").call == "atypical EPEC"
+    assert pathotype("stx2a").call == "EHEC"

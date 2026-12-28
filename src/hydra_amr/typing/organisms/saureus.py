@@ -1011,7 +1011,16 @@ def _merge_on_reference(hsps: list[Hsp], lengths: dict[str, int]) -> list[Marker
         ordered = sorted(kept, key=lambda h: h.q_lo)
         gap = at = 0
         for left, right in zip(ordered, ordered[1:]):
-            jump = abs(right.sub_lo - left.sub_hi)
+            # HYDRA-WIN PATCH 13: the HSPs are walked in reference order, so on
+            # the minus strand the contig coordinate runs backwards between
+            # them and abs() turned the gene's own length into an "insertion".
+            # The same gene read 1 bp on the plus strand and ~1478 bp on the
+            # minus, so the interrupted-gene note fired on about half of all
+            # assemblies - spa and blaR1 among them. A negative jump means the
+            # blocks overlap, which is not an insertion, so it is left to fall
+            # below gap rather than be made positive.
+            jump = ((left.sub_lo - right.sub_hi) if strand == "-"
+                    else (right.sub_lo - left.sub_hi))
             if jump > gap:
                 gap, at = jump, left.q_hi
 

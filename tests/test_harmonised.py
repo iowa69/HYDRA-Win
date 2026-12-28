@@ -162,3 +162,33 @@ def test_a_call_with_no_primary_at_its_locus_is_still_listed(tmp_path):
     listed = {r["Gene"]: r["Confident call"]
               for r in _table(wb["AMR_genes"]) + _table(wb["AMR_to_check"])}
     assert "AAC6-PRIME" in listed and listed["AAC6-PRIME"] != "-"
+
+
+def test_a_locus_with_no_primary_call_keeps_its_verdict_on_all_hits():
+    """The orphan speaks for itself, so nothing may blank it.
+
+    confident_labels writes the verdict under id(locus.primary), and for a
+    locus with no primary call that hit is itself non-primary - so the
+    following loop, which blanks redundant calls, overwrote the verdict it had
+    just written and the gene showed "-" with its verdict nowhere.
+    """
+    orphan = _hit("s", "megares", "MDTK", start=200000, end=200600,
+                  coverage=100.0, identity=99.0, primary=False)
+    labels = excel.confident_labels([orphan])
+    assert labels.get(id(orphan)) not in (None, "-")
+
+
+def test_a_stress_gene_other_catalogues_alone_report_is_not_counted(tmp_path):
+    """Its own cell says "not counted", so the count must agree with it.
+
+    verdict_text asks AMRFinderPlus's opinion of a stress gene, and a stress
+    gene only CARD or MEGARes reports gets "not counted: AMRFinderPlus does not
+    report this gene" - while category_rows still put it among the counted.
+    """
+    result = _result("s")
+    result.hits = [_hit("s", "megares", "QACL", start=1, end=500,
+                        coverage=100.0, identity=99.0, element_type="STRESS")]
+    counted, check, labels = excel.category_rows(result, excel.STRESS)
+    assert counted == []
+    assert len(check) == 1
+    assert "AMRFinderPlus does not report" in labels[id(check[0])]

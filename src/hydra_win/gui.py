@@ -1506,6 +1506,10 @@ class SettingsDialog:
         if key == "gene_identity":
             # 90 would be wrong here: entering it loosens the many families NCBI
             # holds to 98%.
+            # Deliberately not a number: the box stays "varies" until the user
+            # types one, and _problem refuses OK meanwhile. Offering 90 would
+            # hand them a value that loosens every family NCBI holds to 98%,
+            # so the choice is made knowingly. test_gui.py pins this.
             return self.VARIES, ("NCBI's own cut-off for each gene family (50-99%); "
                                  f"{calls.CONFIDENT_IDENTITY:g}% where it sets none")
         value = shown.resolved(key)

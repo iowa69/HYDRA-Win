@@ -67,6 +67,10 @@ class Bar:
     coverage: float = CONFIDENT_COVERAGE
     #: Also count genes only catalogues other than AMRFinderPlus report.
     other_catalogues: bool = False
+    #: Where a non-curated *identity* came from, for the reason text. Automatic
+    #: now injects a per-catalogue identity (PlasmidFinder's, abricate's), so
+    #: "set by user" can no longer be assumed of every figure that is not None.
+    identity_source: str = "user"
     #: Whether a PARTIAL call can still be counted when it clears *coverage*.
     #: COMPLETE vs PARTIAL is AMRFinderPlus's own distinction, drawn at 90% of
     #: the reference, and the engine applies that one boundary to every
@@ -216,10 +220,16 @@ def _why_not(hit: Hit, bar: Bar) -> str:
     if inserted_bases(hit):
         return (f"interrupted: the match is split by {inserted_bases(hit)} bp of other "
                 "sequence (an insertion), so the gene may not be functional")
-    if hit.resolution == "PARTIAL" or float(hit.coverage_pct) < bar.coverage:
+    # A PARTIAL flag that this bar does not act on must not be given as the
+    # reason: for a catalogue judged on coverage alone the real disqualifier is
+    # further down.
+    if ((hit.resolution == "PARTIAL" and not bar.partial_counts)
+            or float(hit.coverage_pct) < bar.coverage):
         return f"partial: {_pct(hit.coverage_pct)}% of the reference gene"
     if bar.identity is not None:
-        return f"{_pct(hit.identity_pct)}% identity, below the {bar.identity:g}% set by user"
+        where = ("set by user" if bar.identity_source == "user"
+                 else f"{bar.identity_source} applies")
+        return f"{_pct(hit.identity_pct)}% identity, below the {bar.identity:g}% {where}"
     if getattr(hit, "rule_identity", None) is not None:
         return (f"{_pct(hit.identity_pct)}% identity, below the "
                 f"{required_identity(hit):g}% NCBI requires for this gene family: a related "

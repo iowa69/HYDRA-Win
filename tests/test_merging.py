@@ -70,3 +70,38 @@ def test_amrprot_reference_length_excludes_the_stop_codon(tmp_path, monkeypatch)
 
     covered = 297                      # the residues amrfinder and Hydra agree on
     assert round(100 * covered / int(stored["length"]), 2) == 74.44
+
+
+def test_an_old_install_has_its_protein_lengths_repaired(tmp_path, monkeypatch):
+    """The stop-codon fix reached new installs only, so old ones keep the bias.
+
+    Every protein coverage is divided by the stored length, so a store built
+    before the strip reads a reference as PARTIAL where AMRFinderPlus reads
+    COMPLETE. The installed AMRProt.fa is the copy the lengths were taken from,
+    so the repair needs no download: a store whose sequences still end in "*"
+    is exactly the stale case.
+    """
+    from hydra_amr.db import manager
+
+    prot = tmp_path / "db" / "prot" / "amrfinderplus"
+    prot.mkdir(parents=True)
+    # An old store: sequence keeps its stop codon, length counts it.
+    (prot / "AMRProt.fa").write_text(f">afp_000000\n{'M' * 399}*\n", encoding="utf-8")
+    (prot / "meta.tsv").write_text(
+        "seqid\tgene\taccession\tproduct\tclass\tsubclass\telement_type\t"
+        "element_subtype\tfam_id\treportable\tfusion_part\tfusion_total\t"
+        "length\tpart_of_gene\n"
+        "afp_000000\ttet(A)\tWP_000804063.1\ttetA\tTETRACYCLINE\tTETRACYCLINE\t"
+        "AMR\tAMR\t1\t1\t\t\t400\t\n", encoding="utf-8")
+
+    built: list = []
+    monkeypatch.setattr(manager, "makeblastdb", lambda *a, **k: built.append(a))
+    store = manager.DatabaseStore(tmp_path / "db")
+
+    assert store.repair_protein_lengths() == 1
+    assert store.load_meta(prot / "meta.tsv")["afp_000000"]["length"] == "399"
+    assert "*" not in (prot / "AMRProt.fa").read_text(encoding="utf-8")
+    assert built, "the BLAST database must be rebuilt from the corrected FASTA"
+
+    # Idempotent: a repaired store no longer meets the condition.
+    assert store.repair_protein_lengths() == 0

@@ -1371,8 +1371,13 @@ def _call_serovar(rows: list[SerovarRow], antigens: AntigenCalls,
     serogroup = antigens.serogroup
     h1 = antigens.h1
     h2_present = antigens.h2
-    h2_locus_absent = all(_marker_state(markers, g) == "absent"
-                          for g in ("fljB", "fljA", "hin"))
+    # HYDRA-WIN PATCH 10: the same flanking control the h2_locus scheme needs.
+    # This is the branch that builds the serovar formula, so without it an
+    # unavailable marker set still turned biphasic Typhimurium into monophasic
+    # 4,[5],12:i:-, whatever the h2_locus scheme said alongside it.
+    h2_locus_absent = (all(_marker_state(markers, g) == "absent"
+                           for g in ("fljB", "fljA", "hin"))
+                       and _marker_state(markers, "iroB") == "present")
     fljB_edge = (antigens.evidence.get("fljB") is not None
                  and antigens.evidence["fljB"].at_contig_edge
                  and antigens.evidence["fljB"].coverage < 99.0)
@@ -1384,12 +1389,14 @@ def _call_serovar(rows: list[SerovarRow], antigens: AntigenCalls,
         h2: str | None = h2_present
     elif h2_locus_absent:
         h2 = "-"
-        notes.append("fljB, fljA and hin are all absent, so the second-phase "
-                     "flagellar operon is deleted and H2 is genuinely negative")
+        notes.append("fljB, fljA and hin are all absent while iroB, which flanks "
+                     "the region, is present, so the region was examined: the "
+                     "second-phase flagellar operon is deleted and H2 is "
+                     "genuinely negative")
     else:
         h2 = None
         states = ", ".join(f"{g} {_marker_state(markers, g)}"
-                           for g in ("fljB", "fljA", "hin"))
+                           for g in ("fljB", "fljA", "hin", "iroB"))
         notes.append(f"no fljB allele was called but the fljBA-hin region is not "
                      f"cleanly absent ({states}); H2 is not determined rather "
                      f"than negative")
@@ -1749,7 +1756,8 @@ def _call_h2_locus(antigens: AntigenCalls,
                  "Indonesian S. Typhi")
     return TypingResult(
         scheme="salmonella_h2_locus", call=call,
-        lineage=antigens.h2 or ("-" if found == 0 else "not determined"),
+        lineage=(antigens.h2 or ("not determined" if call == "not determined"
+                                 else "-" if found == 0 else "not determined")),
         alleles=alleles, loci_found=found, loci_total=3, note=note,
     )
 

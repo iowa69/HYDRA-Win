@@ -671,6 +671,17 @@ def ensure_databases(progress: ProgressFn | None = None, offline: bool = False) 
     rt = runtime.prepare()
     store = DatabaseStore(rt.db_root)
     try:
+        # An install made before the stop codon was stripped from the protein
+        # references keeps lengths that are one too long, and every protein
+        # coverage is divided by them. The repair is local - the installed
+        # AMRProt.fa is the copy they came from - so it costs no download and
+        # runs once, because a repaired store no longer meets the condition.
+        store.repair_protein_lengths()
+    except (OSError, HydraError) as exc:
+        # A run on slightly biased coverages is better than no run; the next
+        # database download fixes it anyway.
+        LOG.warning("could not repair the protein reference lengths: %s", exc)
+    try:
         databases.install_clinical_sketch(store)
     except OSError as exc:
         # Without it species outside the Enterobacterales are named from
@@ -726,7 +737,10 @@ def _run_info(store: DatabaseStore, used: Sequence[str], missing: Sequence[str],
                       "by the user applies to every nucleotide database")
     thresholds = (f"{nucleotide}; protein: NCBI's curated identity cut-off for each gene "
                   f"family ({t.protein_min_identity:g}% where it sets none) / "
-                  f"{t.protein_min_coverage:g}% coverage, as AMRFinderPlus applies it; "
+                  f"{t.protein_min_coverage:g}% coverage"
+                  + (", as AMRFinderPlus applies it" if t.protein_min_coverage >= 90
+                     else ", lowered from the 90% AMRFinderPlus applies to match "
+                          "the coverage set by the user") + "; "
                   ) + (
                   "" if settings.gene_identity is None else
                   f"no family's cut-off above the {settings.gene_identity:g}% set by user; ") + (
