@@ -4,7 +4,13 @@ version = "0.7.0"
 description = "Portable Windows GUI for the Hydra bacterial genome analyser"
 requires-python = ">=3.10"
 license = {text = "MIT"}
-dependencies = ["openpyxl>=3.1", "numpy>=1.24", "tkinterdnd2>=0.4"]
+dependencies = ["openpyxl>=3.1", "numpy>=1.24", "tkinterdnd2>=0.4",
+                # Verify TLS through the operating system's own trust store.
+                # A managed network that re-signs HTTPS installs its root
+                # certificate in the OS store, which Python ignores, so without
+                # this every download fails with CERTIFICATE_VERIFY_FAILED on
+                # exactly the hospital and laboratory networks this is for.
+                "truststore>=0.9"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

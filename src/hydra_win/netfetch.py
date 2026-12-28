@@ -63,14 +63,20 @@ def install() -> None:
     if _installed:
         return
     _installed = True
-    if os.name == "nt":
-        try:
-            import truststore  # noqa: PLC0415
+    # Every platform, not just Windows: a managed macOS or Linux machine
+    # re-signs HTTPS the same way, and truststore reads the Keychain and the
+    # system OpenSSL paths as well as the Windows store. It is a declared
+    # dependency, so failing to import it is worth saying out loud rather than
+    # leaving the user with a bare CERTIFICATE_VERIFY_FAILED later.
+    try:
+        import truststore  # noqa: PLC0415
 
-            truststore.inject_into_ssl()
-            _truststore = True
-        except Exception as exc:  # noqa: BLE001 - fall back to Python's own store
-            LOG.debug("truststore not available (%s); using Python's certificate list", exc)
+        truststore.inject_into_ssl()
+        _truststore = True
+    except Exception as exc:  # noqa: BLE001 - fall back to Python's own store
+        LOG.warning("could not verify certificates through the operating system "
+                    "(%s); falling back to Python's own certificate list, which a "
+                    "network that inspects TLS will reject", exc)
     original = upstream_fetch._get_once
 
     def get_once(url: str, dest: Path, progress=None) -> Path:

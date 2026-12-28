@@ -317,3 +317,31 @@ def test_databases_from_an_earlier_home_are_reused(tmp_path):
     assert (new.root / "nucl" / "card" / "card.fasta").exists()
     assert not fresh.is_installed("vfdb") and fresh.is_installed("ncbi")
     assert databases.adopt(fresh, ["card"], [old.root]) == []  # already there
+
+
+def test_the_operating_systems_trust_store_is_used_on_every_platform(monkeypatch):
+    """A managed macOS or Linux machine inspects TLS exactly as Windows does.
+
+    The injection used to be gated on os.name == "nt", so on Linux and macOS
+    Python verified against its own bundled certificate list and every download
+    failed with CERTIFICATE_VERIFY_FAILED behind a TLS-inspecting proxy - the
+    networks this tool is meant for. truststore reads the Keychain and the
+    system OpenSSL paths too.
+    """
+    import sys
+    import types
+
+    from hydra_win import netfetch
+
+    injected = []
+    fake = types.ModuleType("truststore")
+    fake.inject_into_ssl = lambda: injected.append(True)
+    monkeypatch.setitem(sys.modules, "truststore", fake)
+    monkeypatch.setattr(netfetch, "_installed", False)
+    monkeypatch.setattr(netfetch, "_truststore", False)
+    monkeypatch.setattr(netfetch.os, "name", "posix")
+
+    netfetch.install()
+
+    assert injected == [True], "the OS trust store must be used off Windows too"
+    assert netfetch._truststore is True
