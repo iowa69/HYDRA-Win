@@ -139,6 +139,40 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
                       excel._score_text renders None as "-". A score of 0 that a
                       rule arrived at is untouched and still reads 0.
 
+10. typing/organisms/ - H2 is not called negative without its flanking control.
+    salmonella.py     _marker_state() returns "absent" both for a gene searched
+                      for and not found and for one never searched, so with an
+                      empty marker set fljB, fljA and hin all read absent and
+                      _call_h2_locus reported "H2 is genuinely negative",
+                      turning ordinary Typhimurium into monophasic 4,[5],12:i:-
+                      with full confidence. iroB flanks the region and the spec
+                      tags it h2_locus_flank for exactly this purpose; it was
+                      computed two lines above and never consulted, and the
+                      contig-edge guard cannot catch the case because it only
+                      inspects markers that exist. The negative now requires
+                      iroB to be present; without it the call is "not
+                      determined". A deletion observed against a present flank
+                      reads as before.
+
+11. typing/organisms/ - PBP3 is not called wild type over positions it never
+    hinfluenzae.py    read. screen_proteins keeps one anchor per contig/protein
+                      pair, so when the recovered ORF differs in length from the
+                      reference only that HSP's alignment is walked, and
+                      substitutions() returns [] - indistinguishable from "no
+                      differences" - when it has neither equal lengths nor
+                      alignment strings. A genuine stage 3 PBP3 whose alignment
+                      stopped short of the 512-KTG region came out "stage 0,
+                      wild type ... the Rd KW20 reference sequence over every
+                      position the scheme uses", which _call_beta_lactam turns
+                      into BLNAS: a fabricated negative with explicit
+                      reassurance, in the call that decides therapy. The
+                      examined reference interval is now carried through, the
+                      unread scheme positions are reported in
+                      pbp3_positions_not_examined, and a no-substitution result
+                      that did not read 385/389/517/526/528 is "not determined".
+                      _call_beta_lactam's existing undetermined guard then keeps
+                      the category off BLNAS.
+
 Patches 3 to 6 and 8 belong upstream: 3 and 4 are needed by any Hydra that has
 more than Kleborate's sketch, and 5, 6 and 8 by any Hydra that reports
 AMRFinderPlus or gene calls, on Linux too.

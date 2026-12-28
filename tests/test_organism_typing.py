@@ -408,3 +408,104 @@ def test_the_window_table_has_a_column_for_the_organism_call():
     # The table has to fit a 1366-wide laptop screen with every column visible.
     assert sum(c[2] for c in gui.COLUMNS) <= 155, "the table is too wide for a laptop"
     assert width >= len("spa t008 · CC8 · agr I")
+
+
+# ---- calling logic ------------------------------------------------------------
+# These are the first tests to exercise an organism module's decisions rather
+# than its packaging. Every module was reviewed and every one asserted at least
+# one negative it had not tested; each test below pins one of those down. They
+# need no database and no BLAST: the pure call functions take the evidence.
+from hydra_amr.typing.organisms import _hinf_nmen_common as common  # noqa: E402
+
+
+def _salmonella_marker(name, coverage=100.0):
+    from hydra_amr.typing.organisms import salmonella
+
+    return salmonella.Evidence(
+        name=name, label=name, reference=f"{name}_ref", identity=99.9,
+        coverage=coverage, covered_bases=900, contig="c1", start=5000, end=5900,
+        strand="+", reference_span="1-900", contig_length=300000, n_hsps=1)
+
+
+def test_h2_is_not_called_negative_without_its_flanking_control():
+    """An empty marker set is not a deletion.
+
+    _marker_state returns "absent" both for a gene searched for and not found
+    and for one never searched, so with no markers at all every one of fljB,
+    fljA and hin read as absent and the module reported "H2 is genuinely
+    negative" - turning ordinary Typhimurium into monophasic 4,[5],12:i:- with
+    full confidence. iroB flanks the region and the spec tags it
+    h2_locus_flank for exactly this purpose, but nothing consulted it.
+    """
+    from hydra_amr.typing.organisms import salmonella
+
+    antigens = salmonella.AntigenCalls()
+
+    nothing = salmonella._call_h2_locus(antigens, {})
+    assert nothing.call == "not determined"
+    assert "neither was iroB" in nothing.note
+
+    # The flank present and the operon gone is a negative that was established.
+    controlled = salmonella._call_h2_locus(
+        antigens, {"iroB": _salmonella_marker("iroB")})
+    assert controlled.call == "fljBA-hin absent"
+    assert "iroB, which flanks the region, is present" in controlled.note
+
+    intact = salmonella._call_h2_locus(
+        antigens, {g: _salmonella_marker(g)
+                   for g in ("fljB", "fljA", "hin", "iroB")})
+    assert intact.call == "intact"
+
+
+def test_pbp3_is_not_called_wild_type_over_positions_it_never_read(tmp_path,
+                                                                   monkeypatch):
+    """"Wild type over every position the scheme uses" must mean it read them.
+
+    screen_proteins keeps one anchor per contig/protein pair, so when the
+    recovered ORF differs in length from the reference only that HSP's
+    alignment is walked. Nothing checked which reference positions it reached,
+    so a genuine stage 3 PBP3 whose alignment stopped before the 512-KTG region
+    came out "stage 0, wild type", which _call_beta_lactam turns into BLNAS.
+    """
+    import types
+
+    from hydra_amr.typing.organisms import hinfluenzae
+
+    residues = ["A"] * 610
+    for position, residue in hinfluenzae.PBP3_POSITIONS:
+        residues[position - 1] = residue
+    reference = "".join(residues)
+    (tmp_path / "ftsI").mkdir()
+    (tmp_path / "ftsI" / "ftsI.faa").write_text(f">ref\n{reference}\n",
+                                                encoding="utf-8")
+
+    def call(protein, query_start, query_end, aligned):
+        hit = common.GeneHit(
+            gene="ftsI", identity_pct=99.0, coverage_pct=95.0, contig="c1",
+            start=1, end=1830, strand="+", query_start=query_start,
+            query_end=query_end,
+            aligned_query=reference[query_start - 1:query_end] if aligned else "",
+            aligned_subject=protein[query_start - 1:query_end] if aligned else "")
+        monkeypatch.setattr(hinfluenzae.common, "screen_proteins",
+                            lambda *a, **k: [hit])
+        monkeypatch.setattr(hinfluenzae.common, "extract_cds", lambda *a, **k:
+                            types.SimpleNamespace(protein=protein,
+                                                  internal_stops=0,
+                                                  truncated_at_contig_end=False))
+        return hinfluenzae._call_pbp3(tmp_path / "x.fa", {"c1": "A" * 2000},
+                                      tmp_path, tmp_path, 1)
+
+    # Read end to end and identical: a wild-type call is earned.
+    whole = call(reference, 1, 610, False)
+    assert whole.call == "stage 0, wild type"
+
+    # The alignment stops at residue 300, before every position that matters.
+    partial = call(reference[:300], 6, 300, True)
+    assert partial.call == "not determined"
+    assert "517" in partial.alleles["pbp3_positions_not_examined"]
+    assert partial.alleles["essential_substitution"].startswith("not established")
+
+    # And the therapy category must not become BLNAS off the back of it.
+    category = hinfluenzae._call_beta_lactam(tmp_path / "x.fa", tmp_path,
+                                             tmp_path, 1, partial)
+    assert category.call == "not determined"

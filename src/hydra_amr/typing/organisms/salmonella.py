@@ -1699,9 +1699,28 @@ def _call_h2_locus(antigens: AntigenCalls,
         call = "intact"
         note = ("fljB, fljA and hin are all present: the second-phase flagellar "
                 "operon is intact and a biphasic serovar is expected")
+    elif all_absent and states["iroB"] != "present":
+        # HYDRA-WIN PATCH 10: iroB is this locus's flanking control - the spec
+        # tags it h2_locus_flank - and it was computed two lines above but never
+        # consulted. _marker_state() returns "absent" both for a gene that was
+        # searched for and not found and for one that was never searched, so
+        # with an empty marker set all_absent is trivially true and the module
+        # asserted "H2 is genuinely negative", turning ordinary Typhimurium
+        # into monophasic 4,[5],12:i:- with full confidence. The contig-edge
+        # guard below cannot catch it either: it only inspects markers that
+        # exist. With the flank missing too, nothing establishes that the
+        # region was examined at all.
+        call = "not determined"
+        note = ("fljB, fljA and hin were not found, and neither was iroB, which "
+                "flanks the region and should be present whether or not the "
+                "operon is. So this is not a deletion that was observed - the "
+                "region was not established either way, and H2 must not be "
+                "read as negative from it. Confirm by serology or by "
+                "inspecting the fljBA-hin region directly")
     elif all_absent:
         call = "fljBA-hin absent"
-        note = ("fljB, fljA and hin are all absent: there is no second-phase "
+        note = ("fljB, fljA and hin are all absent while iroB, which flanks the "
+                "region, is present, so the region was examined: there is no second-phase "
                 "flagellar operon, so H2 is genuinely negative. That is normal "
                 "for the many serovars the scheme lists as monophasic (Typhi, "
                 "Enteritidis, Dublin, Gallinarum, Senftenberg and others); it is "
