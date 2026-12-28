@@ -192,18 +192,33 @@ import them from the old folder with **Import from folder…**.
 Click **Settings…**. Every setting is **Automatic** unless you untick it and enter a
 value. For most work, leave them all on Automatic.
 
-<p align="center"><img src="docs/screenshots/window-3-settings-open.png" alt="The settings dialog" width="860"></p>
+On Automatic, genes are counted by NCBI AMRFinderPlus's own rules. Each Automatic row shows
+the value it stands for, and moves if you change a setting it depends on.
 
-| Setting | Automatic | A value you enter |
-| --- | --- | --- |
-| Minimum % identity | 80% (95% for PlasmidFinder, 90% for EcOH) | Applies to every nucleotide database |
-| Minimum % coverage | 60% of the gene (80% for EcOH) | Applies to every nucleotide database |
-| Threads | All CPU cores | Changes speed only, never results |
+| Setting | Automatic |
+| --- | --- |
+| **Which genes count** | |
+| Identity to the reference | NCBI's own cut-off for each gene family (50-99%), 90% where it sets none |
+| Share of the gene present | 90% |
+| Also count genes AMRFinderPlus does not report | No: they are listed, not counted |
+| **Partial genes and point mutations** | |
+| List a partial gene from | 50% of the gene |
+| Identity and share of a gene read for mutations | 90% and 90% |
+| **Searching the databases** | |
+| Use the cut-offs of | Automatic, or those of abricate (80% / 80%) or staramr (98% / 60%). This copies their cut-offs, not their whole method |
+| Minimum identity | 80% (95% for PlasmidFinder, 90% for EcOH) |
+| Minimum coverage | 60% of the gene (80% for EcOH) |
+| One database at a time | The two values above |
+| **Assembly and speed** | |
+| Shortest contig searched | Every contig |
+| Threads | All CPU cores. Changes speed only, never results |
 
-The two thresholds decide what is *found* in the nucleotide databases. They don't change
-what is *counted*: the AMR genes on the Summary follow a fixed rule, whatever the
-settings. The AMRFinderPlus protein search, point mutations and typing keep their own
-rules. The settings used are recorded on every Summary.
+*Which genes count* decides what the Summary, the AMR genes sheet and the matrix list. A
+gene that falls short is listed under **AMR genes to check**, never dropped.
+*Searching the databases* decides what is listed at all. Raising those values can also
+remove a counted gene, if only such a match confirmed it, and it changes the virulence and
+plasmid lists. The settings used are recorded on every Summary, which says so when the
+counting rule is not the Automatic one. HYDRA-Win starts on Automatic every time.
 
 ## Command line
 
@@ -218,7 +233,13 @@ This runs exactly what the window runs.
 | --- | --- |
 | `--out FOLDER` | Where the results go (required) |
 | `--cumulative` | Also write `Cumulative_results.xlsx` |
-| `--min-identity PCT`, `--min-coverage PCT` | The two settings above (default: Automatic) |
+| `--gene-identity PCT`, `--gene-coverage PCT` | What a resistance gene needs to be counted |
+| `--count-other-databases` | Also count genes AMRFinderPlus does not report |
+| `--partial-coverage PCT` | Least coverage at which a partial gene is listed |
+| `--mutation-identity PCT`, `--mutation-coverage PCT` | What a gene needs to be read for point mutations |
+| `--min-identity PCT`, `--min-coverage PCT` | Search cut-offs for every nucleotide database |
+| `--db-cutoff DATABASE=IDENTITY/COVERAGE` | Cut-offs for one database, e.g. `card=95/auto`. Repeatable |
+| `--min-contig BP` | Do not search contigs shorter than this |
 | `--threads N` | Number of threads (default: all cores) |
 | `--offline` | Don't download missing databases |
 | `--log FILE` | Also write the log to `FILE` |

@@ -236,6 +236,27 @@ class _FakePipeline:
         return [_result(name)]
 
 
+def test_a_cumulative_workbook_open_in_excel_does_not_lose_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(core.runtime, "prepare", lambda: SimpleNamespace(
+        db_root=tmp_path / "db", work_root=tmp_path / "work"))
+    monkeypatch.setattr(core.mashlite, "install", lambda: None)
+    monkeypatch.setattr(core, "ensure_databases", lambda **_: {})
+    monkeypatch.setattr(core, "DatabaseStore", _FakeStore)
+    monkeypatch.setattr(core.databases, "require_core", lambda store: None)
+    monkeypatch.setattr(core, "Pipeline", _FakePipeline)
+
+    def locked(*_):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(core.excel, "write_cumulative_workbook", locked)
+    files = [touch(tmp_path / "in" / f"{name}.fasta") for name in ("S1", "S2")]
+    result = core.analyse(files, tmp_path / "out", cumulative=True, threads=3,
+                          settings=core.Settings(gene_identity=95))
+    assert sorted(result.workbooks) == ["S1", "S2"] and not result.failed
+    assert result.cumulative is None and "NOT updated" in result.cumulative_error
+    assert result.settings == core.Settings(gene_identity=95, threads=3)   # threads= keeps the rest
+
+
 def test_one_failed_genome_does_not_stop_the_others(tmp_path, monkeypatch):
     monkeypatch.setattr(core.runtime, "prepare", lambda: SimpleNamespace(
         db_root=tmp_path / "db", work_root=tmp_path / "work"))

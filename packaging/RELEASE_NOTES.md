@@ -22,6 +22,6 @@ Portable Windows build of [Hydra](https://github.com/iowa69/hydra) (vendored at 
 
 **Output:** one Excel workbook per genome (Summary, AMR_genes, AMR_to_check, Point_mutations, Virulence, Plasmids, Typing, All_hits, Pivot), plus an optional `Cumulative_results.xlsx` (Summary, AMR_matrix, AMR_to_check, Mutations_matrix, Virulence_matrix, Plasmids_matrix, Typing_matrix, All_hits).
 
-**Headless:** `HYDRA-Win.exe --cli <fasta...> --out DIR [--cumulative] [--min-identity PCT] [--min-coverage PCT] [--threads N]`; `--import-db FOLDER` installs the downloaded databases from a copy; `--db-status` prints what is installed.
+**Headless:** `HYDRA-Win.exe --cli <fasta...> --out DIR [--cumulative] [--min-identity PCT] [--min-coverage PCT] [--threads N]` (`--cli --help` lists every setting); `--import-db FOLDER` installs the downloaded databases from a copy; `--db-status` prints what is installed.
 
 **Bundled databases:** NCBI AMRFinderPlus, ResFinder, PlasmidFinder, SCCmecFinder, Kleborate v3.2.4 typing loci and species sketches, HYDRA-Win's clinical species sketch (NCBI RefSeq), VFDB (core), ARG-ANNOT, MEGARes, E. coli VF, EcOH, the PubMLST 7-locus MLST schemes (pre-2025 snapshot), and the organism typing data for *S. aureus* (except spa), *S. pyogenes*, *S. agalactiae*, *S. pneumoniae*, *H. influenzae* (except the *cap* locus), *N. meningitidis* (all of it), *Salmonella* and *E. coli*/*Shigella* (except the Shigella/EIEC cluster). NCBI BLAST+ 2.16.0 is included too. See `db/DATABASES.txt` for sources, dates, licences and citations.

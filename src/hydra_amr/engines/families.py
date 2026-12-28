@@ -95,7 +95,10 @@ def _number(text: str) -> float:
 class FamilyRules:
     def __init__(self, families: dict[str, Family], identity: float | None = None,
                  partial_coverage: float = PARTIAL_COVERAGE,
-                 complete_coverage: float = COMPLETE_COVERAGE):
+                 complete_coverage: float = COMPLETE_COVERAGE,
+                 identity_cap: float | None = None):
+        #: HYDRA-WIN PATCH 7: see config.Thresholds.protein_identity_cap.
+        self.identity_cap = identity_cap
         self.families = families
         #: Set when the user chose an identity, which replaces every curated one.
         self.identity = identity
@@ -105,7 +108,8 @@ class FamilyRules:
     @classmethod
     def load(cls, prot_dir: Path, identity: float | None = None,
              partial_coverage: float = PARTIAL_COVERAGE,
-             complete_coverage: float = COMPLETE_COVERAGE) -> FamilyRules | None:
+             complete_coverage: float = COMPLETE_COVERAGE,
+             identity_cap: float | None = None) -> FamilyRules | None:
         """Read ``fam.tsv``; None when the protein reference has none."""
         path = Path(prot_dir) / "fam.tsv"
         if not path.exists():
@@ -131,7 +135,7 @@ class FamilyRules:
                     partial_identity=_number(get("blastrule_partial_ident")),
                     reportable=int(_number(get("reportable"))))
         return cls(families, identity=identity, partial_coverage=partial_coverage,
-                   complete_coverage=complete_coverage)
+                   complete_coverage=complete_coverage, identity_cap=identity_cap)
 
     def assign_fusion(self, parts: list[tuple[str, str, int]], identity: float, coverage: float,
                       *, exact: bool) -> Assignment | None:
@@ -155,10 +159,11 @@ class FamilyRules:
     def _required(self, family: Family | None, partial: bool) -> float:
         if self.identity is not None:
             return self.identity
-        if family is None:
-            return DEFAULT_IDENTITY
-        curated = family.partial_identity if partial else family.complete_identity
-        return curated or DEFAULT_IDENTITY
+        curated = 0.0
+        if family is not None:
+            curated = family.partial_identity if partial else family.complete_identity
+        required = curated or DEFAULT_IDENTITY
+        return required if self.identity_cap is None else min(required, self.identity_cap)
 
     def assign(self, gene: str, fam_id: str, identity: float, coverage: float, *,
                exact: bool, reference_reportable: int = 2) -> Assignment | None:

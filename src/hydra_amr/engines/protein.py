@@ -307,7 +307,8 @@ class ProteinScreener:
                 protein_dir(self.store.root),
                 identity=thresholds.protein_min_identity if explicit else None,
                 partial_coverage=thresholds.protein_partial_coverage,
-                complete_coverage=thresholds.protein_min_coverage)
+                complete_coverage=thresholds.protein_min_coverage,
+                identity_cap=thresholds.protein_identity_cap)
         return self._rules
 
     # ------------------------------------------------------------------ genes
@@ -879,7 +880,7 @@ class ProteinScreener:
         hsps = blast(
             "blastn", batch.path, catalog.dna_reference, out_tab,
             threads=threads, evalue=1e-20, task="blastn",
-            perc_identity=thresholds.mutation_min_identity - 10.0,
+            perc_identity=max(0.0, thresholds.mutation_min_identity - 10.0),  # PATCH 7
             max_target_seqs=1000, with_alignment=True,
         )
         by_target: dict[tuple[str, str, str], list[Hsp]] = {}

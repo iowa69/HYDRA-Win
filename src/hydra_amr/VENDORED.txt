@@ -94,10 +94,18 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
    AMRFinderPlus reports. Both gene searches (nucl.py, protein.py) use it.
                 tests/test_merging.py pins it.
 
-7. config.py, engines/nucl.py - Thresholds.per_database gives a single
-   nucleotide database its own identity and coverage cut-off, over both the
-   global value and the database's default. Empty (the default), nothing
-   changes. tests/test_settings.py pins it.
+7. config.py, engines/nucl.py, engines/families.py, engines/protein.py - what
+   the settings page needs; with every setting Automatic nothing changes:
+                  * Thresholds.per_database gives a single nucleotide database
+                    its own identity and coverage cut-off, over both the
+                    global value and the database's default;
+                  * Thresholds.protein_identity_cap lowers the curated family
+                    cut-offs that are above it and leaves the others, so a gene
+                    below the user's counting rule is still found and can be
+                    listed to check;
+                  * a mutation identity below 10% no longer hands blastn a
+                    negative -perc_identity.
+                tests/test_settings.py pins each of these.
 
 Patches 3 to 6 belong upstream: 3 and 4 are needed by any Hydra that has more
 than Kleborate's sketch, and 5 and 6 by any Hydra that reports AMRFinderPlus or

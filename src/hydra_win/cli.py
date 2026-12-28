@@ -148,8 +148,8 @@ def build_parser() -> argparse.ArgumentParser:
     for flag, name, text in (
             ("--gene-identity", "gene_identity",
              "%% identity a resistance gene needs to be counted. Automatic: NCBI's curated "
-             "cut-off for each gene family, 90 where it sets none. A value replaces them all, "
-             "as amrfinder -i does"),
+             "cut-off for each gene family (50 to 99), 90 where it sets none. A value replaces "
+             "them all, as amrfinder -i does"),
             ("--gene-coverage", "gene_coverage",
              "%% of the reference a resistance gene needs to be counted (Automatic: 90)"),
             ("--partial-coverage", "partial_coverage",
@@ -274,11 +274,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name}\t{path}")
         if result.cumulative:
             print(f"Cumulative_results\t{result.cumulative}")
+        if result.cumulative_error:
+            print(f"Cumulative_results\tFAILED: {result.cumulative_error}")
         for name, error in result.failed.items():
             print(f"{name}\tFAILED: {error}")
         for name, impact in result.missing_analyses.items():
             print(f"NOT PERFORMED\t{name}: {impact}")
-        return 1 if result.failed else 0
+        return 1 if result.failed or result.cumulative_error else 0
     except HydraError as exc:
         LOG.error("%s", exc)
         return 1

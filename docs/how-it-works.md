@@ -32,11 +32,11 @@ applies AMRFinderPlus's own rules, read from that database and from NCBI's sourc
 
 The nucleotide databases (NCBI, CARD, ResFinder, ARG-ANNOT, MEGARes) are searched too,
 with the thresholds in [Settings](../README.md#settings), and their hits are all on the
-`AMR_genes` sheet.
+`All_hits` sheet.
 
 ### What the Summary counts
 
-The settings decide what is *found*. What is *counted* is fixed: the Summary, the window
+On Automatic, which is how HYDRA-Win starts every time, the Summary, the window
 and every sheet of both workbooks count an AMR gene only when it is a **confident call**:
 
 * at least one database at that locus matches it at **>= 90% identity over >= 90% of
@@ -59,6 +59,33 @@ outvoted by a nucleotide match. The resistance score, ESBL, carbapenemase and co
 rows rest on counted genes and established mutations only. A drug class is listed when a counted gene *or* an
 established point mutation is behind it, so `gyrA` S83I puts quinolones on the Summary
 with no *qnr* gene present.
+
+### Changing what counts, and how Automatic follows
+
+**Settings… → Which genes count** changes that rule for a run. The *Confident call* row of
+the Summary then begins `NOT the Automatic rule` and states the one used.
+
+* An identity you enter replaces NCBI's cut-off for every gene family, as `amrfinder -i`
+  does, the stricter ones (98% for *dfrA*) included. A gene that falls short of it is
+  still found, and listed to check.
+* The searches are loosened to meet the rule and never tightened by it: counting genes from
+  70% identity searches the AMR databases from 70% too, unless you set their cut-offs.
+* The partial-gene limit (50%, `amrfinder -c`) drops with the coverage of a counted gene.
+* A cut-off is taken from the database's own setting, then the one for every database, then
+  Automatic.
+
+No tool surveyed for this adapts its threshold to the sample. The ones that vary it look up
+a cut-off curated for the gene: AMRFinderPlus an identity per family, CARD's RGI a bit-score
+per model. RGI's cannot be applied here, because they are BLASTP scores of predicted
+proteins and HYDRA-Win searches CARD by nucleotide.
+
+| Tool | Default identity / coverage | Source |
+| --- | --- | --- |
+| AMRFinderPlus | curated per family, else 90% / 90% complete, 50% partial | [NCBI wiki](https://github.com/ncbi/amr/wiki/Running-AMRFinderPlus) |
+| ResFinder | 80% / 60% | [genepi.dk](https://genepi.dk/resfinder) |
+| PlasmidFinder (web) | 95% / 60% | [genepi.dk](https://genepi.dk/plasmidfinder) |
+| abricate | 80% / 80% | [abricate](https://github.com/tseemann/abricate) |
+| staramr | 98% / 60% | [staramr](https://github.com/phac-nml/staramr) |
 
 ### Known differences from AMRFinderPlus
 

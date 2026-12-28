@@ -235,6 +235,9 @@ def parse_percent(text, label: str) -> float | None:
                                 f"(got {str(text).strip()!r})") from None
     if math.isnan(value) or not 0.0 <= value <= 100.0:
         raise SettingsError(f"{label} must be between 0 and 100% (got {value:g})")
+    if 0.0 < value < 1.0:
+        raise SettingsError(f"{label} is a percentage: {value:g} would mean {value:g}%. "
+                            f"For {100 * value:g}%, enter {100 * value:g}")
     return value
 
 
@@ -473,16 +476,20 @@ class Settings:
         """The engine's thresholds; all Automatic, exactly upstream's own."""
         thresholds = Thresholds()
         for name, target in (("min_identity", "min_identity"), ("min_coverage", "min_coverage"),
-                             ("gene_identity", "protein_min_identity"),
-                             ("gene_coverage", "protein_min_coverage"),
                              ("mutation_identity", "mutation_min_identity"),
                              ("mutation_coverage", "mutation_min_coverage")):
             value = getattr(self, name)
             if value is not None:
                 thresholds.set_explicit(target, value)
+        # The counting rule itself is applied by calls.judge. The search is only
+        # ever loosened to meet it: tightened, it would drop the genes that fall
+        # short instead of leaving them to be listed to check.
+        if self.gene_identity is not None:
+            thresholds.protein_identity_cap = self.gene_identity
         if self.gene_coverage is not None:
-            # "Partial" means short of a countable gene, in every search.
-            thresholds.set_explicit("partial_coverage", self.gene_coverage)
+            for target in ("protein_min_coverage", "partial_coverage"):
+                thresholds.set_explicit(target, min(getattr(thresholds, target),
+                                                    self.gene_coverage))
         if self.partial_coverage is not None or self.gene_coverage is not None:
             thresholds.set_explicit("protein_partial_coverage", self.resolved("partial_coverage"))
         for name in NUCLEOTIDE:
@@ -529,8 +536,6 @@ class Settings:
         flags = []
         for name, flag in (("min_identity", "--min-identity"),
                            ("min_coverage", "--min-coverage"),
-                           ("gene_identity", "--protein-min-identity"),
-                           ("gene_coverage", "--protein-min-coverage"),
                            ("min_contig", "--min-contig-length")):
             value = getattr(self, name)
             if value is not None:
@@ -553,6 +558,8 @@ class Settings:
         flags = " ".join(self.cli_flags()) or "none (upstream defaults)"
         # Upstream has no flag for these, so the line above would mislead alone.
         beyond = [text for name, text in (
+            ("gene_identity", "counted-gene identity"),
+            ("gene_coverage", "counted-gene coverage"),
             ("count_other", "counting other catalogues' genes"),
             ("partial_coverage", "partial-gene coverage"),
             ("mutation_identity", "mutation identity"),
@@ -653,6 +660,9 @@ class AnalysisResult:
     settings: Settings = field(default_factory=Settings)
     #: database -> what this run could not do without it (never a negative result).
     missing_analyses: dict[str, str] = field(default_factory=dict)
+    #: Why Cumulative_results.xlsx could not be written ("" when it was, or was
+    #: not asked for). The genomes' own workbooks are unaffected.
+    cumulative_error: str = ""
 
 
 def ensure_databases(progress: ProgressFn | None = None, offline: bool = False) -> dict[str, str]:
@@ -717,9 +727,9 @@ def _run_info(store: DatabaseStore, used: Sequence[str], missing: Sequence[str],
     thresholds = (f"{nucleotide}; protein: NCBI's curated identity cut-off for each gene "
                   f"family ({t.protein_min_identity:g}% where it sets none) / "
                   f"{t.protein_min_coverage:g}% coverage, as AMRFinderPlus applies it; "
-                  if settings.gene_identity is None else
-                  f"{nucleotide}; protein: {t.protein_min_identity:g}% identity for every gene "
-                  f"family (set by user) / {t.protein_min_coverage:g}% coverage; ") + (
+                  ) + (
+                  "" if settings.gene_identity is None else
+                  f"no family's cut-off above the {settings.gene_identity:g}% set by user; ") + (
                   "point mutations >= "
                   f"{t.mutation_min_identity:g}% / {t.mutation_min_coverage:g}%; "
                   "AMRFinderPlus --plus elements on. Confident call (counted on the "
@@ -749,7 +759,7 @@ def analyse(inputs: Sequence[Path | str], outdir: Path | str, *, cumulative: boo
     """
     settings = settings or Settings()
     if threads is not None:
-        settings = Settings(settings.min_identity, settings.min_coverage, threads)
+        settings = replace(settings, threads=threads)
     settings.thresholds()  # validate before anything slow happens
     rt = runtime.prepare()
     mashlite.install()
@@ -883,15 +893,22 @@ def _analyse(rt, inputs, outdir: Path, cumulative: bool, settings: Settings, off
         if not keep_temp:
             shutil.rmtree(workdir, ignore_errors=True)
 
-    cumulative_path = None
+    cumulative_path, cumulative_error = None, ""
     if cumulative:
         if len(results) > 1:
             report(0.98 - tail / 2, "Writing Cumulative_results.xlsx")
             # Upstream orders samples by name; so does the comparison workbook.
             ordered = sorted(results, key=lambda r: r.sample)
-            cumulative_path = excel.write_cumulative_workbook(
-                ordered, outdir / "Cumulative_results.xlsx", info)
-            LOG.info("wrote %s", cumulative_path)
+            target = outdir / "Cumulative_results.xlsx"
+            try:
+                cumulative_path = excel.write_cumulative_workbook(ordered, target, info)
+                LOG.info("wrote %s", cumulative_path)
+            except OSError as exc:
+                # Most often the last run's file, still open in Excel. Every
+                # genome is analysed and written by now: do not lose the run.
+                cumulative_error = (f"{target.name} was NOT updated ({exc.strerror or exc}). If "
+                                    "it is open in Excel, close it and run again")
+                LOG.error("%s", cumulative_error)
         else:
             LOG.info("Cumulative_results needs more than one analysed genome; skipped")
     if failed:
@@ -900,4 +917,5 @@ def _analyse(rt, inputs, outdir: Path, cumulative: bool, settings: Settings, off
     return AnalysisResult(outdir=outdir, results=results, workbooks=workbooks,
                           cumulative=cumulative_path, log_path=log_path, databases=used,
                           missing_databases=missing, genomes=genomes, failed=failed,
-                          settings=settings, missing_analyses=dict(info.missing_analyses))
+                          settings=settings, missing_analyses=dict(info.missing_analyses),
+                          cumulative_error=cumulative_error)

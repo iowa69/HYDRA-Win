@@ -81,6 +81,10 @@ class Thresholds:
     #: HYDRA-WIN PATCH 7 (see VENDORED.txt): (identity, coverage) for single
     #: nucleotide databases; None keeps that database's usual cut-off.
     per_database: dict = field(default_factory=dict)
+    #: HYDRA-WIN PATCH 7: no gene family's curated identity is held above this
+    #: in the protein search; None leaves them as NCBI set them. Unlike an
+    #: explicit protein_min_identity it only ever loosens, so nothing is lost.
+    protein_identity_cap: float | None = None
 
     def set_explicit(self, name: str, value) -> None:
         setattr(self, name, value)

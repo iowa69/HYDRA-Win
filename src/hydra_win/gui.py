@@ -25,7 +25,7 @@ from tkinter import font as tkfont
 from hydra_amr.utils import cpu_count
 
 from . import (APP_NAME, AUTHOR, ORGANISATION, REPO_URL, UPSTREAM_COMMIT, UPSTREAM_URL,
-               __version__, core, excel)
+               __version__, calls, core, excel)
 
 LOG = logging.getLogger("hydra")
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -1023,6 +1023,8 @@ class App:
                     f"{books} workbook{'s' if books != 1 else ''} in {result.outdir}")
             if bad:
                 text += f". {bad} failed: see the log"
+            if result.cumulative_error:
+                text += f". {result.cumulative_error}"
             if result.missing_analyses:
                 text += ". Not performed: " + "; ".join(
                     SHORT_MISSING.get(n, n) for n in result.missing_analyses)
@@ -1213,6 +1215,14 @@ class SettingsDialog:
         "min_contig": ("Shortest contig searched", "bp", 0, core.MAX_CONTIG_LENGTH),
         "threads": ("Threads", "", 1, max(cpu_count(), 1)),
     }
+    #: What a set value replaces, where that is easy to miss.
+    SET_NOTES = {
+        "gene_identity": "replaces NCBI's cut-off for every gene family, stricter ones too",
+        "identity": "replaces PlasmidFinder's 95% and EcOH's 90% too",
+        "coverage": "replaces EcOH's 80% too",
+    }
+    #: Shown instead of a number where Automatic is not one number.
+    VARIES = "varies"
     #: Dialog key -> core.Settings field, where the two differ.
     FIELDS = {"identity": "min_identity", "coverage": "min_coverage"}
 
@@ -1289,8 +1299,9 @@ class SettingsDialog:
         self._setting("mutation_coverage", current.mutation_coverage)
 
         self._section("Searching the databases",
-                      "How close a match must be to be listed at all. A lower value adds rows "
-                      "to check; it does not add counted genes.")
+                      "How close a match must be to be listed at all. Lower values add rows to "
+                      "check. Higher ones can also remove a counted gene, if only such a match "
+                      "confirmed it, and they change the virulence and plasmid lists.")
         self.preset = tk.StringVar()
         ttk.Label(page, text="Use the cut-offs of", style="Bold.Card.TLabel").grid(
             row=self._row, column=0, sticky="w", pady=int(4 * s), padx=(0, int(16 * s)))
@@ -1466,7 +1477,8 @@ class SettingsDialog:
                 value, note = self._automatic(key, shown)
                 if automatic:
                     self.vars[key].set(value)
-                self.notes[key].configure(text=note if automatic else "set by you")
+                self.notes[key].configure(
+                    text=note if automatic else self.SET_NOTES.get(key, "set by you"))
                 bad = key in problems or (clash and key == "partial_coverage")
                 spin.configure(state="disabled" if automatic else "normal",
                                style="Invalid.TSpinbox" if bad else "TSpinbox")
@@ -1491,9 +1503,13 @@ class SettingsDialog:
                                   "own": ""}.get(source, "this database's usual cut-off")
         if key in ("identity", "coverage"):
             return f"{shown.resolved(self.FIELDS[key]):g}", core.automatic_text(key)
+        if key == "gene_identity":
+            # 90 would be wrong here: entering it loosens the many families NCBI
+            # holds to 98%.
+            return self.VARIES, ("NCBI's own cut-off for each gene family (50-99%); "
+                                 f"{calls.CONFIDENT_IDENTITY:g}% where it sets none")
         value = shown.resolved(key)
         return f"{value:g}", {
-            "gene_identity": "NCBI's own cut-off for each gene family; this where it has none",
             "gene_coverage": "a complete gene, as AMRFinderPlus defines it",
             "partial_coverage": ("AMRFinderPlus's own limit" if shown.gene_coverage is None
                                  or shown.gene_coverage >= 50

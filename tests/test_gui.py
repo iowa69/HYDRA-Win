@@ -133,6 +133,17 @@ def test_automatic_settings_follow_the_ones_that_are_set(app):
     assert dialog.ok() and app.settings == core.Settings()
 
 
+def test_the_page_does_not_offer_90_as_ncbis_cutoff(app):
+    dialog = app.open_settings()
+    assert dialog.vars["gene_identity"].get() == "varies"
+    dialog.auto["gene_identity"].set(False)             # unticked, nothing typed yet
+    dialog._update()
+    assert "must be a number" in dialog.error.cget("text") and dialog.ok() is False
+    dialog.set("gene_identity", "90")
+    assert "stricter ones too" in dialog.notes["gene_identity"].cget("text")
+    dialog.cancel()
+
+
 def test_a_preset_fills_in_another_tools_cutoffs(app):
     dialog = app.open_settings()
     assert dialog.preset.get() == "Automatic (recommended)"
