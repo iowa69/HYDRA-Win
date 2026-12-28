@@ -502,7 +502,10 @@ REFERENCES: tuple[Reference, ...] = (
         pmid="23827807",
         supports="That the fljAB region, not fljB alone, is what a reference "
                  "method interrogates to confirm a monophasic variant; the "
-                 "basis of the salmonella_h2_locus call.",
+                 "basis of the salmonella_h2_locus call. Note the assay's own "
+                 "targets are the fliB-fliA IS200 junction, fliC and fljB - it "
+                 "does not use iroB, so no flanking gene here is a "
+                 "reimplementation of it.",
     ),
     Reference(
         key="Petrovska2016",
@@ -1377,7 +1380,7 @@ def _call_serovar(rows: list[SerovarRow], antigens: AntigenCalls,
     # 4,[5],12:i:-, whatever the h2_locus scheme said alongside it.
     h2_locus_absent = (all(_marker_state(markers, g) == "absent"
                            for g in ("fljB", "fljA", "hin"))
-                       and _marker_state(markers, "iroB") == "present")
+                       and _marker_state(markers, "invA") == "present")
     fljB_edge = (antigens.evidence.get("fljB") is not None
                  and antigens.evidence["fljB"].at_contig_edge
                  and antigens.evidence["fljB"].coverage < 99.0)
@@ -1389,8 +1392,8 @@ def _call_serovar(rows: list[SerovarRow], antigens: AntigenCalls,
         h2: str | None = h2_present
     elif h2_locus_absent:
         h2 = "-"
-        notes.append("fljB, fljA and hin are all absent while iroB, which flanks "
-                     "the region, is present, so the region was examined: the "
+        notes.append("fljB, fljA and hin are all absent while invA, the genus "
+                     "marker, is present, so the search did run: the "
                      "second-phase flagellar operon is deleted and H2 is "
                      "genuinely negative")
     else:
@@ -1693,8 +1696,8 @@ def _call_h2_locus(antigens: AntigenCalls,
     the region physically replaced (Garcia2016), so fljA and hin go with fljB.
     """
     states = {gene: _marker_state(markers, gene)
-              for gene in ("fljB", "fljA", "hin", "iroB")}
-    alleles = _marker_rows(markers, ("fljB", "fljA", "hin", "iroB", "fliC"))
+              for gene in ("fljB", "fljA", "hin", "iroB", "invA")}
+    alleles = _marker_rows(markers, ("fljB", "fljA", "hin", "iroB", "invA", "fliC"))
     alleles["fljB_antigen_allele"] = (
         antigens.evidence["fljB"].describe() if antigens.evidence.get("fljB")
         else "no fljB antigen allele called")
@@ -1706,28 +1709,32 @@ def _call_h2_locus(antigens: AntigenCalls,
         call = "intact"
         note = ("fljB, fljA and hin are all present: the second-phase flagellar "
                 "operon is intact and a biphasic serovar is expected")
-    elif all_absent and states["iroB"] != "present":
-        # HYDRA-WIN PATCH 10: iroB is this locus's flanking control - the spec
-        # tags it h2_locus_flank - and it was computed two lines above but never
-        # consulted. _marker_state() returns "absent" both for a gene that was
-        # searched for and not found and for one that was never searched, so
-        # with an empty marker set all_absent is trivially true and the module
-        # asserted "H2 is genuinely negative", turning ordinary Typhimurium
-        # into monophasic 4,[5],12:i:- with full confidence. The contig-edge
-        # guard below cannot catch it either: it only inspects markers that
-        # exist. With the flank missing too, nothing establishes that the
-        # region was examined at all.
+    elif all_absent and states["invA"] != "present":
+        # HYDRA-WIN PATCH 10: _marker_state() returns "absent" both for a gene
+        # searched for and not found and for one never searched, so an empty or
+        # unavailable marker set made all_absent trivially true and the module
+        # asserted "H2 is genuinely negative" - ordinary Typhimurium becoming
+        # monophasic 4,[5],12:i:- with full confidence. The contig-edge guard
+        # below cannot catch it: it only inspects markers that exist.
+        #
+        # The control is invA, the genus marker (STM2896), NOT the flanking
+        # iroB (STM2773): in the Spanish monophasic clone the IS26-mediated
+        # deletion runs from STM2758 through iroB itself, so requiring iroB
+        # would report a genuine monophasic isolate as undetermined. invA sits
+        # far outside the deletion hot-spot and cannot be removed by it, so it
+        # answers the only question being asked here - did the marker search
+        # run against a Salmonella assembly at all.
         call = "not determined"
-        note = ("fljB, fljA and hin were not found, and neither was iroB, which "
-                "flanks the region and should be present whether or not the "
-                "operon is. So this is not a deletion that was observed - the "
-                "region was not established either way, and H2 must not be "
-                "read as negative from it. Confirm by serology or by "
-                "inspecting the fljBA-hin region directly")
+        note = ("fljB, fljA and hin were not found, but neither was invA, the "
+                "genus marker that any Salmonella carries. So nothing here was "
+                "established: the marker search did not run, the reference set "
+                "is missing, or this is not a Salmonella. H2 must not be read "
+                "as negative from it - confirm the species first, then the "
+                "fljBA-hin region by serology or by inspecting it directly")
     elif all_absent:
         call = "fljBA-hin absent"
-        note = ("fljB, fljA and hin are all absent while iroB, which flanks the "
-                "region, is present, so the region was examined: there is no second-phase "
+        note = ("fljB, fljA and hin are all absent while invA, the genus marker, "
+                "is present, so the search did run against a Salmonella: there is no second-phase "
                 "flagellar operon, so H2 is genuinely negative. That is normal "
                 "for the many serovars the scheme lists as monophasic (Typhi, "
                 "Enteritidis, Dublin, Gallinarum, Senftenberg and others); it is "

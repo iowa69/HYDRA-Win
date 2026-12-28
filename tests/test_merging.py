@@ -9,6 +9,8 @@ them: it reports the larger piece as partial.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from hydra_amr.engines.blast import MAX_HSP_GAP, Hsp, merge_hsps
 
 
@@ -105,3 +107,33 @@ def test_an_old_install_has_its_protein_lengths_repaired(tmp_path, monkeypatch):
 
     # Idempotent: a repaired store no longer meets the condition.
     assert store.repair_protein_lengths() == 0
+
+
+def test_every_vendored_patch_is_recorded_and_every_record_is_real():
+    """The marker in the code and the entry in VENDORED.txt must agree.
+
+    The discipline is that an edit to the vendored engine carries a
+    "HYDRA-WIN PATCH n" comment and an entry n in VENDORED.txt explaining it.
+    Two patches once reached the code with no entry, which is how a vendored
+    fork quietly becomes undocumented, so the correspondence is checked here
+    rather than relied on.
+    """
+    import re
+
+    src = Path(__file__).resolve().parent.parent / "src"
+    vendored = src / "hydra_amr" / "VENDORED.txt"
+
+    in_code = set()
+    for path in src.rglob("*.py"):
+        for number in re.findall(r"HYDRA-WIN PATCH (\d+)", path.read_text(encoding="utf-8")):
+            in_code.add(int(number))
+
+    text = vendored.read_text(encoding="utf-8")
+    recorded = {int(n) for n in re.findall(r"^(\d+)\.", text, re.MULTILINE)}
+
+    assert in_code, "no patch markers found; the search is looking in the wrong place"
+    assert in_code - recorded == set(), (
+        f"patched but not recorded in VENDORED.txt: {sorted(in_code - recorded)}")
+    # Entries 1 and 2 predate the numbered comments and describe whole files.
+    assert recorded - in_code <= {1, 2}, (
+        f"recorded in VENDORED.txt but not in the code: {sorted(recorded - in_code)}")

@@ -150,9 +150,18 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
                       computed two lines above and never consulted, and the
                       contig-edge guard cannot catch the case because it only
                       inspects markers that exist. The negative now requires
-                      iroB to be present; without it the call is "not
-                      determined". A deletion observed against a present flank
-                      reads as before.
+                      invA, the genus marker (STM2896), to be present; without
+                      it the call is "not determined".
+                      NOT the flanking iroB (STM2773), which was the first
+                      attempt: in the Spanish monophasic clone the IS26-mediated
+                      deletion runs from STM2758 through iroB itself, so
+                      requiring iroB reported a genuine monophasic isolate as
+                      undetermined. invA sits far outside the deletion hot-spot
+                      and answers the only question asked here - whether the
+                      marker search ran against a Salmonella at all. Note also
+                      that Prendergast2013, cited on this call, targets the
+                      fliB-fliA IS200 junction, fliC and fljB, not any flanking
+                      gene, so no flank here reimplements it.
 
 11. typing/organisms/ - PBP3 is not called wild type over positions it never
     hinfluenzae.py    read. screen_proteins keeps one anchor per contig/protein
@@ -172,6 +181,27 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
                       that did not read 385/389/517/526/528 is "not determined".
                       _call_beta_lactam's existing undetermined guard then keeps
                       the category off BLNAS.
+
+12. typing/organisms/ - an unread Shiga-toxin result is not an absent toxin.
+    ecoli.py          A missing StxTyper database gives the stx scheme
+                      call="not determined", which left stx_positive False and
+                      sent an EHEC down the "eae present, bfpA absent, stx
+                      absent -> atypical EPEC" branch: the one pathotype
+                      defined by not producing Shiga toxin. The two states are
+                      now distinguished, and eae with the toxin result unread is
+                      "not determined", naming the database to install. A toxin
+                      looked for and not found still gives the EPEC call.
+
+13. typing/organisms/ - the insertion test accounts for the strand. The HSPs are
+    saureus.py        walked in reference order, so on the minus strand the
+                      contig coordinate runs backwards between them and abs()
+                      turned the gene's own length into an "insertion": the same
+                      gene read 1 bp on the plus strand and about 1478 bp on the
+                      minus, so the interrupted-gene note fired on roughly half
+                      of all assemblies, spa and blaR1 among them. A negative
+                      jump means the blocks overlap, which is not an insertion,
+                      so it falls below the running maximum instead of being
+                      made positive.
 
 Patches 3 to 6 and 8 belong upstream: 3 and 4 are needed by any Hydra that has
 more than Kleborate's sketch, and 5, 6 and 8 by any Hydra that reports

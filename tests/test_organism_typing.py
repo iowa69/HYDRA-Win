@@ -443,17 +443,25 @@ def test_h2_is_not_called_negative_without_its_flanking_control():
 
     nothing = salmonella._call_h2_locus(antigens, {})
     assert nothing.call == "not determined"
-    assert "neither was iroB" in nothing.note
+    assert "neither was invA" in nothing.note
 
-    # The flank present and the operon gone is a negative that was established.
-    controlled = salmonella._call_h2_locus(
-        antigens, {"iroB": _salmonella_marker("iroB")})
-    assert controlled.call == "fljBA-hin absent"
-    assert "iroB, which flanks the region, is present" in controlled.note
+    # The control is invA, the genus marker, and NOT the flanking iroB: in the
+    # Spanish monophasic clone the IS26 deletion runs from STM2758 through iroB
+    # itself, so requiring iroB reported a genuine monophasic isolate as
+    # undetermined. invA sits outside the deletion hot-spot.
+    spanish = salmonella._call_h2_locus(
+        antigens, {"invA": _salmonella_marker("invA")})
+    assert spanish.call == "fljBA-hin absent", "the Spanish clone deletes iroB too"
+
+    st34 = salmonella._call_h2_locus(
+        antigens, {"invA": _salmonella_marker("invA"),
+                   "iroB": _salmonella_marker("iroB")})
+    assert st34.call == "fljBA-hin absent"
+    assert "invA, the genus marker, is present" in st34.note
 
     intact = salmonella._call_h2_locus(
         antigens, {g: _salmonella_marker(g)
-                   for g in ("fljB", "fljA", "hin", "iroB")})
+                   for g in ("fljB", "fljA", "hin", "iroB", "invA")})
     assert intact.call == "intact"
 
 
