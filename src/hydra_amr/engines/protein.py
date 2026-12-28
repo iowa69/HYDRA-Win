@@ -134,7 +134,8 @@ def query_frame(hsp: Hsp) -> int:
     return -(((hsp.qlen - hsp.qstart) % 3) + 1)
 
 
-def frameshifted(hsps: list[Hsp], reference_length: int) -> bool:
+def frameshifted(hsps: list[Hsp], reference_length: int,
+                 offsets: list[int] | None = None) -> bool:
     """True when the alignments at one locus change reading frame.
 
     A frameshift is invisible to a coverage test. An indel of one or two bases
@@ -149,14 +150,44 @@ def frameshifted(hsps: list[Hsp], reference_length: int) -> bool:
     what separates this from a second, intact copy of the gene elsewhere, which
     may sit in any frame for reasons that have nothing to do with disruption.
     """
-    ordered = sorted(hsps, key=lambda h: min(h.qstart, h.qend))
-    for left, right in zip(ordered, ordered[1:]):
-        gap = min(right.qstart, right.qend) - max(left.qstart, left.qend)
-        # Within one gene's span: the pieces of a broken gene stay together.
-        if not -60 <= gap <= reference_length * 3:
-            continue
-        if query_frame(left) != query_frame(right):
-            return True
+    # HYDRA-WIN PATCH 21: read the frame from true contig coordinates, require
+    # one strand, and ignore an alignment contained in another.
+    #
+    # nucl.build_query_batch splits a contig over 300 kb into chunks that step
+    # 280,000 bp, and query_frame() reads hsp.qstart, which is chunk-local.
+    # 280000 % 3 == 1, so the very same ORF reports one frame from one chunk and
+    # a different frame from the next: an intact mgrB at contig position 285,000
+    # reads frame 3 in chunk 0 and frame 2 in chunk 1. Every loss-of-function
+    # locus here is chromosomal, so a chromosome-scale contig is the normal case,
+    # and a false frameshift on mgrB or ompK35 is a false report of colistin or
+    # carbapenem resistance.
+    #
+    # Opposite strands were also compared as though they were one broken ORF,
+    # and at this function's permissive evalue a short repeat shadow contained
+    # inside a real alignment counted as a second piece of the gene.
+    if offsets is None:
+        offsets = [0] * len(hsps)
+    pairs = sorted(zip(hsps, offsets),
+                   key=lambda item: min(item[0].qstart, item[0].qend) + item[1])
+    for i, (left, left_off) in enumerate(pairs):
+        l_lo = min(left.qstart, left.qend) + left_off
+        l_hi = max(left.qstart, left.qend) + left_off
+        for right, right_off in pairs[i + 1:]:
+            if left.strand != right.strand:
+                continue
+            r_lo = min(right.qstart, right.qend) + right_off
+            r_hi = max(right.qstart, right.qend) + right_off
+            gap = r_lo - l_hi
+            if gap > reference_length * 3:
+                break
+            if gap < -60:
+                continue
+            # A shadow alignment sitting inside the other is not a second piece.
+            shorter = min(l_hi - l_lo + 1, r_hi - r_lo + 1)
+            if overlap_length((l_lo, l_hi), (r_lo, r_hi)) >= 0.8 * shorter:
+                continue
+            if (l_lo % 3) != (r_lo % 3):
+                return True
     return False
 
 
@@ -429,7 +460,8 @@ class ProteinScreener:
             key = (piece.sample, gene)
             if key not in best or coverage > best[key][0]:
                 best[key] = (coverage, hsp, piece, meta)
-            by_contig.setdefault((piece.sample, gene, piece.contig), []).append(hsp)
+            by_contig.setdefault((piece.sample, gene, piece.contig), []).append(
+                (hsp, piece))
 
         # The flank tests below read sequence, not alignments. The batch FASTA
         # holds every contig of every sample in the run, so only the contigs
@@ -443,10 +475,22 @@ class ProteinScreener:
         out: dict[str, list[Hit]] = {}
         for (sample, gene), (coverage, hsp, piece, meta) in best.items():
             rule = LOSS_OF_FUNCTION[gene]
-            broken_frame = any(
-                frameshifted(group, hsp.slen)
-                for (s, g, _contig), group in by_contig.items()
-                if s == sample and g == gene)
+            # HYDRA-WIN PATCH 21: this asked whether ANY contig of the sample
+            # carried a frame change for this gene - "_contig" was discarded -
+            # so a broken remnant on a plasmid condemned an intact chromosomal
+            # copy. Only the locus the reported hit actually sits at counts.
+            best_lo = min(hsp.qstart, hsp.qend) + piece.offset
+            best_hi = max(hsp.qstart, hsp.qend) + piece.offset
+            window = hsp.slen * 3 + 60
+            at_locus = [
+                (cand, cand_piece)
+                for cand, cand_piece in by_contig.get((sample, gene, piece.contig), ())
+                if min(cand.qstart, cand.qend) + cand_piece.offset <= best_hi + window
+                and max(cand.qstart, cand.qend) + cand_piece.offset >= best_lo - window
+            ]
+            broken_frame = frameshifted(
+                [c for c, _ in at_locus], hsp.slen,
+                [cp.offset for _, cp in at_locus])
             stop_at = premature_stop(hsp, hsp.slen)
             edge = edge_frameshift(references.get(hsp.sseqid, ""),
                                    contigs.get(hsp.qseqid, ""), hsp)
@@ -498,9 +542,9 @@ class ProteinScreener:
                 evidence={"kind": "disruption", "hsp": hsp, "offset": piece.offset,
                           "contig": piece.contig, "reason": reason,
                           "reference": references.get(hsp.sseqid, ""),
-                          "pieces": [(h, batch.id_map[h.qseqid])
-                                     for (s, g, _contig), group in by_contig.items()
-                                     if s == sample and g == gene for h in group]},
+                          # HYDRA-WIN PATCH 21: the alignments at this locus, not
+                          # every alignment of this gene anywhere in the sample.
+                          "pieces": list(at_locus)},
             ))
         return out
 

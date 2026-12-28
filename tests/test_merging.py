@@ -184,3 +184,64 @@ def test_a_single_clean_block_is_still_an_exact_allele():
 
     assert whole.n_hsps == 1
     assert _is_exact(whole)
+
+
+def _lof_hsp(qstart, qend, sstart, send, strand="+", bitscore=None):
+    """One blastx alignment of mgrB, as _loss_of_function sees them."""
+    from hydra_amr.engines.blast import Hsp
+
+    length = abs(send - sstart) + 1
+    return Hsp(qseqid="q", sseqid="mgrB", pident=99.0, length=length, mismatch=0,
+               gapopen=0, qstart=qstart, qend=qend, sstart=sstart, send=send,
+               evalue=1e-9, bitscore=bitscore or length * 2.0, slen=47,
+               qlen=300_000, gaps=0, nident=length, strand=strand,
+               qseq="A" * length, sseq="A" * length)
+
+
+def test_one_orf_seen_from_two_chunks_is_not_a_frameshift():
+    """query_frame read chunk-local coordinates.
+
+    build_query_batch splits a contig over 300 kb into chunks stepping 280,000
+    bp, and 280000 % 3 == 1, so the very same ORF reports one reading frame from
+    one chunk and a different one from the next. Every loss-of-function locus is
+    chromosomal, so a chromosome-scale contig is the normal case - and a false
+    frameshift on mgrB or ompK35 is a false report of colistin or carbapenem
+    resistance.
+    """
+    from hydra_amr.engines.protein import frameshifted, query_frame
+
+    in_chunk_0 = _lof_hsp(285_000, 285_140, 1, 47)
+    in_chunk_1 = _lof_hsp(5_000, 5_140, 1, 47)
+    assert query_frame(in_chunk_0) != query_frame(in_chunk_1), \
+        "chunk-local frames really do disagree for one ORF"
+
+    assert not frameshifted([in_chunk_0, in_chunk_1], 47, [0, 280_000])
+
+
+def test_alignments_on_opposite_strands_are_not_one_broken_gene():
+    """Two HSPs facing opposite ways are not two pieces of one ORF."""
+    from hydra_amr.engines.protein import frameshifted
+
+    opposite = [_lof_hsp(1000, 1100, 1, 34, "+"),
+                _lof_hsp(1150, 1050, 35, 47, "-")]
+
+    assert not frameshifted(opposite, 47, [0, 0])
+
+
+def test_a_contained_shadow_alignment_is_not_a_second_piece():
+    """At evalue 1e-3 a short repeat shadow inside a real alignment is common."""
+    from hydra_amr.engines.protein import frameshifted
+
+    real = _lof_hsp(1000, 1140, 1, 47, "+", bitscore=500.0)
+    shadow = _lof_hsp(1040, 1070, 10, 20, "+", bitscore=20.0)
+
+    assert not frameshifted([real, shadow], 47, [0, 0])
+
+
+def test_a_genuine_frameshift_is_still_called():
+    """The fix must not cost the disruption call it exists to make."""
+    from hydra_amr.engines.protein import frameshifted
+
+    broken = [_lof_hsp(1000, 1099, 1, 33), _lof_hsp(1100, 1199, 34, 47)]
+
+    assert frameshifted(broken, 47, [0, 0])

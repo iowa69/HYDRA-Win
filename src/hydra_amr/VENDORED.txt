@@ -280,6 +280,26 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
                       which a genuine exact match always is, and a hit that
                       arrived in several blocks says so in its note.
 
+21. engines/protein.py - _loss_of_function() asked whether ANY contig of the
+                      sample carried a reading-frame change for the gene (the
+                      contig was destructured and discarded), so a broken
+                      remnant on a plasmid condemned an intact chromosomal
+                      copy. frameshifted() also read hsp.qstart, which is
+                      chunk-local: build_query_batch steps 280,000 bp and
+                      280000 % 3 == 1, so one ORF reports one frame from one
+                      chunk and another from the next - an intact mgrB at
+                      contig position 285,000 reads frame 3 in chunk 0 and
+                      frame 2 in chunk 1. It compared opposite strands as one
+                      broken ORF, and counted a short repeat shadow contained
+                      inside a real alignment as a second piece of the gene.
+                      Every locus here is chromosomal, so a chromosome-scale
+                      contig is the normal case, and each of these reports a
+                      loss of function that did not happen: false colistin or
+                      carbapenem resistance. Frames are now read from true
+                      contig coordinates, both HSPs must share a strand and
+                      neither may contain the other, and only the locus the
+                      reported hit sits at is examined.
+
 Patches 3 to 6 and 8 belong upstream: 3 and 4 are needed by any Hydra that has
 more than Kleborate's sketch, and 5, 6 and 8 by any Hydra that reports
 AMRFinderPlus or gene calls, on Linux too.
