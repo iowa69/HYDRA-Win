@@ -10,7 +10,8 @@ So the Summary, the window and the cumulative workbook count and list only
 confident calls, and name everything else under "to check" with the reason.
 Nothing is hidden: every hit is still in its sheet, now with a Call column.
 
-The bar is fixed, not a setting:
+The bar below is what Automatic means, and every run uses it unless the user
+sets another (:class:`Bar`), which every workbook then states:
 
 * For a call from the AMRFinderPlus protein search, the identity NCBI curates
   for that gene family (98% for the aac(3) and dfrA families, 85% for cfr),
@@ -56,6 +57,27 @@ GENE_METHODS = ("EXACTX", "BLASTX", "PARTIALX", "INTERNAL_STOP")
 NOT_COUNTED = "not counted: AMRFinderPlus does not report this gene"
 
 
+@dataclass(frozen=True)
+class Bar:
+    """What a gene must reach to be counted. The defaults are Automatic."""
+
+    #: One identity for every gene, replacing NCBI's curated cut-offs, as
+    #: ``amrfinder -i`` does; None keeps them (90% where NCBI sets none).
+    identity: float | None = None
+    coverage: float = CONFIDENT_COVERAGE
+    #: Also count genes only catalogues other than AMRFinderPlus report.
+    other_catalogues: bool = False
+
+
+AUTOMATIC = Bar()
+
+
+def bar_of(result) -> Bar:
+    """The bar *result* was analysed with. It travels with the result, so a
+    setting changed after a run cannot change what that run reported."""
+    return getattr(result, "hydra_win_bar", AUTOMATIC)
+
+
 def reported_by_amrfinderplus(hits: Sequence[Hit]) -> bool:
     """Whether the AMRFinderPlus protein search makes a gene call among *hits* (one locus).
 
@@ -79,6 +101,11 @@ def amrfinderplus_call(hits: Sequence[Hit]) -> Hit | None:
     return max(found, key=lambda h: (h.primary, h.coverage_pct, h.identity_pct), default=None)
 
 
+def is_reported(hits: Sequence[Hit], bar: Bar = AUTOMATIC) -> bool:
+    """Whether this locus may be counted at all, given who calls it."""
+    return bar.other_catalogues or reported_by_amrfinderplus(hits)
+
+
 RULE_TEXT = (f"a gene counts as detected only if one database at its locus matches it at "
              f">= {CONFIDENT_IDENTITY:g}% identity over >= {CONFIDENT_COVERAGE:g}% of the "
              "reference gene, complete (not cut by a contig end, no internal stop codon, not "
@@ -91,6 +118,26 @@ RULE_TEXT = (f"a gene counts as detected only if one database at its locus match
              "regulators NCBI leaves out of AMRFinderPlus) is listed under 'other "
              "catalogues only', not counted. Every other hit is listed under 'to check' "
              "with the reason, and every hit stays on its sheet.")
+
+
+def rule_text(bar: Bar = AUTOMATIC) -> str:
+    """The counting rule in words, for the workbooks."""
+    if bar == AUTOMATIC:
+        return RULE_TEXT
+    identity = (f">= {bar.identity:g}% identity (set by user, replacing NCBI's cut-off for "
+                "each gene family)" if bar.identity is not None else
+                f"the identity NCBI curates for its gene family, or >= {CONFIDENT_IDENTITY:g}% "
+                "where it sets none")
+    coverage = (f">= {bar.coverage:g}% of the reference gene"
+                + (" (set by user)" if bar.coverage != CONFIDENT_COVERAGE else ""))
+    who = ("whichever database calls it (set by user: Automatic counts only what the "
+           "AMRFinderPlus protein search calls too)" if bar.other_catalogues else
+           "and only where the AMRFinderPlus protein search calls it too; the others are "
+           "listed under 'other catalogues only'")
+    return (f"NOT the Automatic rule. A gene counts as detected if one database at its locus "
+            f"matches it at {identity}, over {coverage}, not cut by a contig end, with no "
+            f"internal stop codon and not split by inserted sequence, {who}. Every other hit is "
+            "listed under 'to check' with the reason, and every hit is on All_hits.")
 
 
 @dataclass(frozen=True)
@@ -133,17 +180,19 @@ def inserted_bases(hit: Hit) -> int:
     return excess if excess > INSERTION_MIN else 0
 
 
-def required_identity(hit: Hit) -> float:
-    """The identity this hit must reach: its family's curated cut-off, else 90%."""
+def required_identity(hit: Hit, bar: Bar = AUTOMATIC) -> float:
+    """The identity this hit must reach: the user's, its family's curated one, else 90%."""
+    if bar.identity is not None:
+        return bar.identity
     curated = getattr(hit, "rule_identity", None)
     return float(curated) if curated is not None else CONFIDENT_IDENTITY
 
 
-def _clears(hit: Hit) -> bool:
+def _clears(hit: Hit, bar: Bar) -> bool:
     return (not _contig_end(hit) and hit.resolution not in NOT_ESTABLISHED
             and hit.resolution != "PARTIAL" and not inserted_bases(hit)
-            and float(hit.identity_pct) >= required_identity(hit)
-            and float(hit.coverage_pct) >= CONFIDENT_COVERAGE)
+            and float(hit.identity_pct) >= required_identity(hit, bar)
+            and float(hit.coverage_pct) >= bar.coverage)
 
 
 def _pct(value) -> str:
@@ -151,7 +200,7 @@ def _pct(value) -> str:
     return f"{round(float(value), 1):g}"
 
 
-def _why_not(hit: Hit) -> str:
+def _why_not(hit: Hit, bar: Bar) -> str:
     if _contig_end(hit):
         return NOT_ESTABLISHED["CONTIG_END"]
     if hit.resolution in NOT_ESTABLISHED:
@@ -159,8 +208,10 @@ def _why_not(hit: Hit) -> str:
     if inserted_bases(hit):
         return (f"interrupted: the match is split by {inserted_bases(hit)} bp of other "
                 "sequence (an insertion), so the gene may not be functional")
-    if hit.resolution == "PARTIAL" or float(hit.coverage_pct) < CONFIDENT_COVERAGE:
+    if hit.resolution == "PARTIAL" or float(hit.coverage_pct) < bar.coverage:
         return f"partial: {_pct(hit.coverage_pct)}% of the reference gene"
+    if bar.identity is not None:
+        return f"{_pct(hit.identity_pct)}% identity, below the {bar.identity:g}% set by user"
     if getattr(hit, "rule_identity", None) is not None:
         return (f"{_pct(hit.identity_pct)}% identity, below the "
                 f"{required_identity(hit):g}% NCBI requires for this gene family: a related "
@@ -169,21 +220,21 @@ def _why_not(hit: Hit) -> str:
             "this one")
 
 
-def judge(hits: Sequence[Hit]) -> Verdict:
+def judge(hits: Sequence[Hit], bar: Bar = AUTOMATIC) -> Verdict:
     """Judge one locus from every call made on it; the first is the one shown."""
     if not hits:
         return Verdict(False, "no call")
     first = hits[0]
-    if _clears(first):
+    if _clears(first, bar):
         return Verdict(True)
     if _contig_end(first) or inserted_bases(first) or first.resolution == "INTERNAL_STOP":
         # The gene runs off the contig, or is split by other sequence; another
         # catalogue's shorter reference fitting inside one piece does not make
         # the gene whole. Nor can a nucleotide match see a premature stop codon
         # the protein search found: one nonsense mutation still reads 99.7%.
-        return Verdict(False, _why_not(first))
+        return Verdict(False, _why_not(first, bar))
     for other in hits[1:]:
-        if _clears(other):
+        if _clears(other, bar):
             return Verdict(True, evidence=(f"{other.database}: {_pct(other.identity_pct)}% "
                                            f"identity, {_pct(other.coverage_pct)}% coverage"))
-    return Verdict(False, _why_not(first))
+    return Verdict(False, _why_not(first, bar))

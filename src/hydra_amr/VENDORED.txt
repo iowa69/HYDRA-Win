@@ -94,6 +94,11 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
    AMRFinderPlus reports. Both gene searches (nucl.py, protein.py) use it.
                 tests/test_merging.py pins it.
 
+7. config.py, engines/nucl.py - Thresholds.per_database gives a single
+   nucleotide database its own identity and coverage cut-off, over both the
+   global value and the database's default. Empty (the default), nothing
+   changes. tests/test_settings.py pins it.
+
 Patches 3 to 6 belong upstream: 3 and 4 are needed by any Hydra that has more
 than Kleborate's sketch, and 5 and 6 by any Hydra that reports AMRFinderPlus or
 gene calls, on Linux too.

@@ -13,7 +13,7 @@ import re
 import shutil
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
@@ -256,7 +256,8 @@ def parse_threads(text) -> int | None:
 
 def _short(db: str) -> str:
     return {"plasmidfinder": "PlasmidFinder", "ecoh": "EcOH", "ncbi": "NCBI",
-            "card": "CARD", "vfdb": "VFDB", "resfinder": "ResFinder"}.get(db, db)
+            "card": "CARD", "vfdb": "VFDB", "resfinder": "ResFinder", "argannot": "ARG-ANNOT",
+            "megares": "MEGARes", "ecoli_vf": "E. coli VF"}.get(db, db)
 
 
 def database_defaults(kind: str, dbs: Sequence[str] = databases.SCREEN) -> list[tuple[str, float]]:
@@ -298,63 +299,242 @@ def explain_automatic() -> str:
             f"({t.protein_min_identity:g}% identity where it sets none) over "
             f"{t.protein_min_coverage:g}% of the protein, and a gene is named by its allele "
             "only on an exact match. Point mutations and MLST/typing keep their own rules. "
-            "Threads change speed, never results. Whatever these are set to, the Summary "
+            "Threads change speed, never results. Under Automatic the Summary "
             f"counts an AMR gene only as a confident call: >= {calls.CONFIDENT_IDENTITY:g}% "
             f"identity (the family's curated cut-off in the protein search) over >= "
             f"{calls.CONFIDENT_COVERAGE:g}% of the gene, complete, and only where the "
             "AMRFinderPlus protein search calls it too: a gene only other catalogues report "
-            "is listed apart, not counted. That bar is fixed, not a setting; every other hit "
-            "is listed as 'to check' with the reason.")
+            "is listed apart, not counted; every other hit is listed as 'to check' with the "
+            "reason. These are the rules AMRFinderPlus itself applies. If you change what "
+            "counts, every workbook says so.")
+
+
+#: The nucleotide databases of resistance genes, whose search follows the
+#: counting rule (see Settings.cutoff). Virulence, plasmid and serotype
+#: databases keep their own cut-offs.
+AMR_DATABASES = ("ncbi", "card", "resfinder", "argannot", "megares")
+NUCLEOTIDE = tuple(name for name in databases.SCREEN if name != "protein")
+MAX_CONTIG_LENGTH = 1_000_000
+
+#: Database cut-offs other widely used tools apply, as (identity, coverage).
+#: Automatic's own are ResFinder's (80/60) and PlasmidFinder's web service's
+#: (95/60). Sources: docs/how-it-works.md, "Settings".
+PRESETS = {
+    "Automatic (recommended)": (None, None),
+    "abricate (80% / 80%)": (80.0, 80.0),
+    "staramr (98% / 60%)": (98.0, 60.0),
+}
+CUSTOM_PRESET = "Custom"
+
+
+def parse_length(text) -> int | None:
+    """'' / 'Automatic' -> None, otherwise a contig length in bases."""
+    cleaned = str(text if text is not None else "").strip()
+    if cleaned.lower() in AUTO_WORDS:
+        return None
+    try:
+        value = int(cleaned)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= MAX_CONTIG_LENGTH:
+        raise SettingsError(f"Shortest contig must be a whole number of bases from 0 to "
+                            f"{MAX_CONTIG_LENGTH}, or Automatic (got {cleaned!r})")
+    return value
+
+
+#: Percentage settings: Settings field -> the name messages and workbooks use.
+PERCENT_LABELS = {
+    "min_identity": "Minimum identity", "min_coverage": "Minimum coverage",
+    "gene_identity": "Counted gene: identity", "gene_coverage": "Counted gene: coverage",
+    "partial_coverage": "Partial gene: coverage",
+    "mutation_identity": "Point mutation: identity",
+    "mutation_coverage": "Point mutation: coverage",
+}
 
 
 @dataclass
 class Settings:
-    """User-adjustable options; ``None`` means Automatic (upstream's behaviour)."""
+    """User-adjustable options; ``None`` means Automatic.
 
+    Automatic is what the standard tools do, not a number of HYDRA-Win's own:
+    NCBI AMRFinderPlus's rules decide which genes count, and each database is
+    searched at the cut-off its own tool uses. A setting left Automatic follows
+    the ones that are set: see :meth:`cutoff` and :meth:`resolved`.
+    """
+
+    #: Search cut-offs for every nucleotide database.
     min_identity: float | None = None
     min_coverage: float | None = None
     threads: int | None = None
+    #: What a gene must reach to be counted (``amrfinder -i``, and its 90%
+    #: "complete" coverage).
+    gene_identity: float | None = None
+    gene_coverage: float | None = None
+    #: Also count genes AMRFinderPlus does not report.
+    count_other: bool = False
+    #: Least coverage at which a protein match is listed as partial
+    #: (``amrfinder -c``).
+    partial_coverage: float | None = None
+    mutation_identity: float | None = None
+    mutation_coverage: float | None = None
+    #: Contigs shorter than this (bases) are not searched.
+    min_contig: int | None = None
+    #: database -> (identity, coverage) for that database alone.
+    per_database: dict[str, tuple[float | None, float | None]] = field(default_factory=dict)
 
     @classmethod
-    def parse(cls, identity="", coverage="", threads="") -> Settings:
-        return cls(min_identity=parse_percent(identity, "Minimum identity"),
-                   min_coverage=parse_percent(coverage, "Minimum coverage"),
-                   threads=parse_threads(threads))
+    def parse(cls, identity="", coverage="", threads="", gene_identity="", gene_coverage="",
+              count_other=False, partial_coverage="", mutation_identity="",
+              mutation_coverage="", min_contig="", per_database=None) -> Settings:
+        def percent(name, text):
+            return parse_percent(text, PERCENT_LABELS[name])
+        own = {}
+        for name, (own_identity, own_coverage) in (per_database or {}).items():
+            if name not in NUCLEOTIDE:
+                raise SettingsError(f"no database called {name!r}; the databases with a cut-off "
+                                    f"of their own are {', '.join(NUCLEOTIDE)}")
+            pair = (parse_percent(own_identity, f"{_short(name)} identity"),
+                    parse_percent(own_coverage, f"{_short(name)} coverage"))
+            if pair != (None, None):
+                own[name] = pair
+        settings = cls(min_identity=percent("min_identity", identity),
+                       min_coverage=percent("min_coverage", coverage),
+                       threads=parse_threads(threads),
+                       gene_identity=percent("gene_identity", gene_identity),
+                       gene_coverage=percent("gene_coverage", gene_coverage),
+                       count_other=bool(count_other),
+                       partial_coverage=percent("partial_coverage", partial_coverage),
+                       mutation_identity=percent("mutation_identity", mutation_identity),
+                       mutation_coverage=percent("mutation_coverage", mutation_coverage),
+                       min_contig=parse_length(min_contig), per_database=own)
+        settings.check()
+        return settings
+
+    def check(self) -> None:
+        """Values that are each valid but contradict one another."""
+        if self.partial_coverage is not None \
+                and self.partial_coverage > self.resolved("gene_coverage"):
+            raise SettingsError(
+                f"{PERCENT_LABELS['partial_coverage']} ({self.partial_coverage:g}%) cannot be "
+                f"above the coverage of a counted gene ({self.resolved('gene_coverage'):g}%)")
 
     @property
     def automatic(self) -> bool:
-        return self.min_identity is None and self.min_coverage is None
+        """Whether every setting that can change a result is Automatic."""
+        return replace(self, threads=None) == Settings()
 
     def resolved_threads(self) -> int:
         return self.threads or cpu_count()
 
+    def resolved(self, name: str) -> float:
+        """The value *name* takes, whether set or Automatic."""
+        value = getattr(self, name)
+        if value is not None:
+            return value
+        t = Thresholds()
+        if name == "partial_coverage":
+            # Never above the counting rule: a gene that counts must be found.
+            return min(t.protein_partial_coverage, self.resolved("gene_coverage"))
+        return {"min_identity": t.min_identity, "min_coverage": t.min_coverage,
+                "gene_identity": calls.CONFIDENT_IDENTITY,
+                "gene_coverage": calls.CONFIDENT_COVERAGE,
+                "mutation_identity": t.mutation_min_identity,
+                "mutation_coverage": t.mutation_min_coverage, "min_contig": 0}[name]
+
+    def cutoff(self, database: str, kind: str) -> tuple[float, str]:
+        """(value, where it comes from) for one nucleotide database.
+
+        In order: its own value, the value for every database, its Automatic
+        default. That default drops with the counting rule: counting genes from
+        70% identity is pointless if the search stops at 80%.
+        """
+        index = ("identity", "coverage").index(kind)
+        own = self.per_database.get(database, (None, None))[index]
+        if own is not None:
+            return own, "own"
+        shared = (self.min_identity, self.min_coverage)[index]
+        if shared is not None:
+            return shared, "all"
+        spec = DATABASES.get(database)
+        default = getattr(spec, f"default_{kind}", None) if spec is not None else None
+        value = float(default) if default is not None else (DEFAULT_IDENTITY,
+                                                            DEFAULT_COVERAGE)[index]
+        counted = (self.gene_identity, self.gene_coverage)[index]
+        if database in AMR_DATABASES and counted is not None and counted < value:
+            return counted, "counted"
+        return value, "automatic"
+
+    def bar(self) -> calls.Bar:
+        """What a gene must reach to be counted."""
+        return calls.Bar(identity=self.gene_identity, coverage=self.resolved("gene_coverage"),
+                         other_catalogues=self.count_other)
+
     def thresholds(self) -> Thresholds:
-        """Exactly what upstream's ``--min-identity`` / ``--min-coverage`` build."""
+        """The engine's thresholds; all Automatic, exactly upstream's own."""
         thresholds = Thresholds()
-        if self.min_identity is not None:
-            thresholds.set_explicit("min_identity", self.min_identity)
-        if self.min_coverage is not None:
-            thresholds.set_explicit("min_coverage", self.min_coverage)
+        for name, target in (("min_identity", "min_identity"), ("min_coverage", "min_coverage"),
+                             ("gene_identity", "protein_min_identity"),
+                             ("gene_coverage", "protein_min_coverage"),
+                             ("mutation_identity", "mutation_min_identity"),
+                             ("mutation_coverage", "mutation_min_coverage")):
+            value = getattr(self, name)
+            if value is not None:
+                thresholds.set_explicit(target, value)
+        if self.gene_coverage is not None:
+            # "Partial" means short of a countable gene, in every search.
+            thresholds.set_explicit("partial_coverage", self.gene_coverage)
+        if self.partial_coverage is not None or self.gene_coverage is not None:
+            thresholds.set_explicit("protein_partial_coverage", self.resolved("partial_coverage"))
+        for name in NUCLEOTIDE:
+            pair = tuple(value if source in ("own", "counted") else None
+                         for value, source in (self.cutoff(name, "identity"),
+                                               self.cutoff(name, "coverage")))
+            if pair != (None, None):
+                thresholds.per_database[name] = pair
         try:
             thresholds.validate()
         except HydraError as exc:
             raise SettingsError(str(exc)) from None
         return thresholds
 
+    def changed(self) -> list[str]:
+        """'counted genes ≥ 95% identity', ... for each setting not Automatic."""
+        out = []
+        for name, text in (("gene_identity", "counted genes ≥ {:g}% identity"),
+                           ("gene_coverage", "counted genes ≥ {:g}% coverage"),
+                           ("partial_coverage", "partial genes ≥ {:g}% coverage"),
+                           ("mutation_identity", "mutations ≥ {:g}% identity"),
+                           ("mutation_coverage", "mutations ≥ {:g}% coverage"),
+                           ("min_contig", "contigs ≥ {:g} bp")):
+            value = getattr(self, name)
+            if value is not None:
+                out.append(text.format(value))
+        if self.count_other:
+            out.append("other catalogues' genes counted")
+        for name, pair in self.per_database.items():
+            out.append(f"{_short(name)} " + " / ".join(
+                "Automatic" if v is None else f"{v:g}%" for v in pair))
+        return out
+
     def summary(self) -> str:
         def show(value, unit="%"):
             return "Automatic" if value is None else f"{value:g}{unit}"
         threads = (f"Automatic ({cpu_count()})" if self.threads is None else str(self.threads))
-        return (f"identity {show(self.min_identity)} · coverage {show(self.min_coverage)} · "
-                f"threads {threads}")
+        return " · ".join([f"identity {show(self.min_identity)}",
+                           f"coverage {show(self.min_coverage)}", *self.changed(),
+                           f"threads {threads}"])
 
     def cli_flags(self) -> list[str]:
         """The equivalent upstream ``hydra run`` flags."""
         flags = []
-        if self.min_identity is not None:
-            flags += ["--min-identity", f"{self.min_identity:g}"]
-        if self.min_coverage is not None:
-            flags += ["--min-coverage", f"{self.min_coverage:g}"]
+        for name, flag in (("min_identity", "--min-identity"),
+                           ("min_coverage", "--min-coverage"),
+                           ("gene_identity", "--protein-min-identity"),
+                           ("gene_coverage", "--protein-min-coverage"),
+                           ("min_contig", "--min-contig-length")):
+            value = getattr(self, name)
+            if value is not None:
+                flags += [flag, f"{value:g}"]
         return flags
 
     def describe(self, dbs: Sequence[str] = databases.SCREEN) -> dict[str, str]:
@@ -364,13 +544,55 @@ class Settings:
                 return f"Automatic: {automatic_text(kind, dbs)}"
             return (f"{value:g}% (set by user; applies to every nucleotide database, "
                     f"replacing the database defaults)")
+
+        def one(name, automatic):
+            value = getattr(self, name)
+            return (f"Automatic: {automatic}" if value is None else f"{value:g}% (set by user)")
         threads = (f"{cpu_count()} (Automatic: all CPU cores)" if self.threads is None
                    else f"{self.threads} (set by user)")
         flags = " ".join(self.cli_flags()) or "none (upstream defaults)"
-        return {"Minimum identity (%)": threshold(self.min_identity, "identity"),
+        # Upstream has no flag for these, so the line above would mislead alone.
+        beyond = [text for name, text in (
+            ("count_other", "counting other catalogues' genes"),
+            ("partial_coverage", "partial-gene coverage"),
+            ("mutation_identity", "mutation identity"),
+            ("mutation_coverage", "mutation coverage"),
+            ("per_database", "cut-offs of single databases")) if getattr(self, name)
+            not in (None, False, {})]
+        if beyond:
+            flags += f" (upstream has no flag for: {', '.join(beyond)})"
+        rows = {"Minimum identity (%)": threshold(self.min_identity, "identity"),
                 "Minimum coverage (%)": threshold(self.min_coverage, "coverage"),
-                "Threads": threads,
-                "Equivalent upstream flags": flags}
+                "Counted gene: identity": one("gene_identity", (
+                    "NCBI's curated cut-off for each gene family, "
+                    f"{calls.CONFIDENT_IDENTITY:g}% where it sets none")),
+                "Counted gene: coverage": one("gene_coverage",
+                                              f"{calls.CONFIDENT_COVERAGE:g}%"),
+                "Genes only other catalogues report": (
+                    "counted (set by user)" if self.count_other
+                    else "Automatic: listed, not counted"),
+                "Partial gene: coverage": one("partial_coverage",
+                                              f"{self.resolved('partial_coverage'):g}%"),
+                "Point mutation: identity / coverage": " / ".join(
+                    f"{self.resolved(n):g}%" + ("" if getattr(self, n) is None
+                                               else " (set by user)")
+                    for n in ("mutation_identity", "mutation_coverage")),
+                "Shortest contig searched": ("Automatic: every contig" if self.min_contig is None
+                                             else f"{self.min_contig} bp (set by user)")}
+        moved = []
+        for name in dbs:
+            if name not in NUCLEOTIDE:
+                continue
+            for kind in ("identity", "coverage"):
+                value, source = self.cutoff(name, kind)
+                if source in ("own", "counted"):
+                    why = "set by user" if source == "own" else "follows the counted-gene rule"
+                    moved.append(f"{_short(name)} {kind} {value:g}% ({why})")
+        if moved:
+            rows["Cut-offs of single databases"] = "; ".join(moved)
+        rows["Threads"] = threads
+        rows["Equivalent upstream flags"] = flags
+        return rows
 
 
 # ----------------------------------------------------------------- progress
@@ -482,7 +704,7 @@ def _run_info(store: DatabaseStore, used: Sequence[str], missing: Sequence[str],
                         for name in list(used) + [n for n in ("pubmlst", "lineage", "species", "sccmec")
                                                   if store.is_installed(n)])
     t = config.thresholds
-    if settings.automatic:
+    if settings.min_identity is None and settings.min_coverage is None:
         nucleotide = (f"nucleotide >= {t.min_identity:g}% identity / {t.min_coverage:g}% "
                       "coverage (per-database defaults apply)")
     else:
@@ -495,10 +717,13 @@ def _run_info(store: DatabaseStore, used: Sequence[str], missing: Sequence[str],
     thresholds = (f"{nucleotide}; protein: NCBI's curated identity cut-off for each gene "
                   f"family ({t.protein_min_identity:g}% where it sets none) / "
                   f"{t.protein_min_coverage:g}% coverage, as AMRFinderPlus applies it; "
+                  if settings.gene_identity is None else
+                  f"{nucleotide}; protein: {t.protein_min_identity:g}% identity for every gene "
+                  f"family (set by user) / {t.protein_min_coverage:g}% coverage; ") + (
                   "point mutations >= "
                   f"{t.mutation_min_identity:g}% / {t.mutation_min_coverage:g}%; "
                   "AMRFinderPlus --plus elements on. Confident call (counted on the "
-                  f"Summary): {calls.RULE_TEXT}")
+                  f"Summary): {calls.rule_text(settings.bar())}")
     return excel.RunInfo(
         app_version=__version__,
         upstream=f"{UPSTREAM_URL} @ {UPSTREAM_COMMIT[:7]}",
@@ -597,7 +822,8 @@ def _analyse(rt, inputs, outdir: Path, cumulative: bool, settings: Settings, off
     LOG.info("settings: %s", settings.summary())
     options = RunOptions(databases=used, mlst=True, typing=True, protein=True,
                          point_mutations=True, reads_genes=False, reads_mlst=False,
-                         reads_variants=False, heteroresistance=False, assemble_reads=False)
+                         reads_variants=False, heteroresistance=False, assemble_reads=False,
+                         min_contig_length=settings.min_contig or 0)
     info = _run_info(store, used, missing, config, settings)
     pipeline = Pipeline(config, store, options)
 
@@ -626,6 +852,7 @@ def _analyse(rt, inputs, outdir: Path, cumulative: bool, settings: Settings, off
             winsafe.add_listener(tracker)
             try:
                 [result] = pipeline.run({genome.name: genome.path}, {}, workdir / f"g{index}")
+                result.hydra_win_bar = settings.bar()
                 excel.score_counted_genes(result, esbl_alleles(store.root))
                 step(start + 0.95 * span, f"writing {genome.name}.xlsx")
                 path = outdir / genome.name / f"{genome.name}.xlsx"

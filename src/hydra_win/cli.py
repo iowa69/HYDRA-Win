@@ -97,6 +97,26 @@ def _threads(text):
     return parse_threads(text)
 
 
+def settings_from(args):
+    """The core.Settings the command line asks for."""
+    from . import core  # noqa: PLC0415
+
+    own = {}
+    for text in args.db_cutoff:
+        name, equals, pair = text.partition("=")
+        identity, slash, coverage = pair.partition("/")
+        if not equals or not slash:
+            raise core.SettingsError(
+                f"--db-cutoff takes DATABASE=IDENTITY/COVERAGE, e.g. card=95/80 (got {text!r})")
+        own[name.strip().lower()] = (identity, coverage)
+    return core.Settings.parse(
+        identity=args.min_identity, coverage=args.min_coverage, threads=args.threads,
+        gene_identity=args.gene_identity, gene_coverage=args.gene_coverage,
+        count_other=args.count_other_databases, partial_coverage=args.partial_coverage,
+        mutation_identity=args.mutation_identity, mutation_coverage=args.mutation_coverage,
+        min_contig=args.min_contig, per_database=own)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=f"{APP_NAME}.exe --cli",
@@ -111,7 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="also write Cumulative_results.xlsx (more than one genome)")
     settings = parser.add_argument_group(
         "settings (default: Automatic, i.e. upstream Hydra's own thresholds)")
-    from .core import automatic_text  # noqa: PLC0415
+    from .core import NUCLEOTIDE, PERCENT_LABELS, automatic_text, parse_length  # noqa: PLC0415
 
     settings.add_argument("--min-identity", type=_percent("Minimum identity"), default=None,
                           metavar="PCT",
@@ -125,6 +145,35 @@ def build_parser() -> argparse.ArgumentParser:
                                f"{automatic_text('coverage')}. A value applies to every "
                                "nucleotide database, as upstream's --min-coverage does"
                                .replace("%", "%%"))
+    for flag, name, text in (
+            ("--gene-identity", "gene_identity",
+             "%% identity a resistance gene needs to be counted. Automatic: NCBI's curated "
+             "cut-off for each gene family, 90 where it sets none. A value replaces them all, "
+             "as amrfinder -i does"),
+            ("--gene-coverage", "gene_coverage",
+             "%% of the reference a resistance gene needs to be counted (Automatic: 90)"),
+            ("--partial-coverage", "partial_coverage",
+             "least coverage at which a protein match is listed as a partial gene "
+             "(Automatic: 50, as amrfinder -c)"),
+            ("--mutation-identity", "mutation_identity",
+             "%% identity to the reference a gene needs to be read for point mutations "
+             "(Automatic: 90)"),
+            ("--mutation-coverage", "mutation_coverage",
+             "%% of the reference a gene needs to be read for point mutations "
+             "(Automatic: 90)")):
+        settings.add_argument(flag, type=_percent(PERCENT_LABELS[name]), default=None,
+                              metavar="PCT", help=text)
+    settings.add_argument("--count-other-databases", action="store_true",
+                          help="also count genes AMRFinderPlus does not report "
+                               "(Automatic: they are listed, not counted)")
+    settings.add_argument("--min-contig", type=_setting(parse_length), default=None,
+                          metavar="BP", help="do not search contigs shorter than this "
+                                             "(Automatic: search every contig)")
+    settings.add_argument("--db-cutoff", action="append", default=[],
+                          metavar="DATABASE=IDENTITY/COVERAGE",
+                          help="cut-offs for one nucleotide database, over every other setting; "
+                               "repeatable. Either side may be auto, e.g. card=95/auto. "
+                               f"Databases: {', '.join(NUCLEOTIDE)}")
     settings.add_argument("--threads", type=_setting(_threads), default=None, metavar="N",
                           help="CPU threads (Automatic: all cores)")
     parser.add_argument("--offline", action="store_true",
@@ -214,8 +263,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("no inputs: give FASTA files or folders")
         if args.out is None:
             parser.error("--out DIR is required")
-        settings = core.Settings(min_identity=args.min_identity,
-                                 min_coverage=args.min_coverage, threads=args.threads)
+        try:
+            settings = settings_from(args)
+        except core.SettingsError as exc:
+            parser.error(str(exc))
         result = core.analyse(args.inputs, args.out, cumulative=args.cumulative,
                               offline=args.offline, keep_temp=args.keep_temp,
                               settings=settings)

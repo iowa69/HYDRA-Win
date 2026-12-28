@@ -110,6 +110,59 @@ def test_settings_dialog_validates_and_applies(app):
     assert app.settings_summary.cget("text").startswith("Thresholds: Automatic")
 
 
+def test_automatic_settings_follow_the_ones_that_are_set(app):
+    dialog = app.open_settings()
+    assert dialog.vars["card.identity"].get() == "80"
+    dialog.set("gene_identity", "70")
+    assert dialog.vars["card.identity"].get() == "70"
+    assert "which genes count" in dialog.notes["card.identity"].cget("text")
+    assert dialog.vars["vfdb.identity"].get() == "80"
+    dialog.set("identity", "85")
+    assert dialog.vars["card.identity"].get() == dialog.vars["vfdb.identity"].get() == "85"
+    dialog.set("identity", None)
+    dialog.set("gene_identity", None)
+    assert dialog.vars["card.identity"].get() == "80"
+    dialog.set("card.coverage", "75")
+    dialog.count_other.set(True)
+    assert dialog.ok()
+    assert app.settings == core.Settings(count_other=True, per_database={"card": (None, 75.0)})
+    assert "2 more changed" in app.settings_summary.cget("text")
+    dialog = app.open_settings()                       # reopened as it was left
+    assert dialog.vars["card.coverage"].get() == "75" and dialog.count_other.get()
+    dialog.reset()
+    assert dialog.ok() and app.settings == core.Settings()
+
+
+def test_a_preset_fills_in_another_tools_cutoffs(app):
+    dialog = app.open_settings()
+    assert dialog.preset.get() == "Automatic (recommended)"
+    dialog.use_preset("abricate (80% / 80%)")
+    assert dialog.vars["plasmidfinder.identity"].get() == "80"
+    dialog.set("coverage", "77")
+    assert dialog.preset.get() == core.CUSTOM_PRESET
+    dialog.use_preset("Automatic (recommended)")
+    assert dialog.ok() and app.settings == core.Settings()
+
+
+def test_contradicting_settings_are_explained(app):
+    dialog = app.open_settings()
+    dialog.set("partial_coverage", "95")
+    assert "cannot be above" in dialog.error.cget("text")
+    assert dialog.ok() is False
+    dialog.set("gene_coverage", "98")
+    assert dialog.error.cget("text") == ""
+    dialog.cancel()
+
+
+def test_the_settings_buttons_stay_on_screen(app):
+    dialog = app.open_settings()
+    dialog.win.update()
+    assert dialog.win.winfo_height() <= app.root.winfo_screenheight()
+    assert dialog.error.master.winfo_y() + dialog.error.master.winfo_height() \
+        <= dialog.win.winfo_height()
+    dialog.cancel()
+
+
 def test_about_window(app):
     app.show_about()
     texts = [w.cget("text") for w in app.about_window.winfo_children() if isinstance(w, tk.Label)]

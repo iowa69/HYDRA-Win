@@ -479,7 +479,8 @@ TO_CHECK_TITLE = "AMR genes to check (below the confident-call bar)"
 OTHER_TITLE = "AMR genes in other catalogues only (not counted)"
 
 
-def amr_verdicts(hits: Sequence[Hit]) -> list[tuple["Locus", confidence.Verdict]]:
+def amr_verdicts(hits: Sequence[Hit], bar: confidence.Bar = confidence.AUTOMATIC
+                 ) -> list[tuple["Locus", confidence.Verdict]]:
     """Every primary AMR gene locus among *hits* (one sample), judged once."""
     out = []
     for lc in group_loci(list(hits)):
@@ -487,13 +488,15 @@ def amr_verdicts(hits: Sequence[Hit]) -> list[tuple["Locus", confidence.Verdict]
             # The call shown is judged first: a stop codon the protein search
             # found must not be outvoted by a nucleotide match made primary.
             shown = lc.shown
-            out.append((lc, confidence.judge([shown] + [c for c in lc.calls if c is not shown])))
+            out.append((lc, confidence.judge(
+                [shown] + [c for c in lc.calls if c is not shown], bar)))
     return out
 
 
-def verdict_text(locus: "Locus", verdict: confidence.Verdict) -> str:
+def verdict_text(locus: "Locus", verdict: confidence.Verdict,
+                 bar: confidence.Bar = confidence.AUTOMATIC) -> str:
     """The Confident call cell of one AMR locus."""
-    if not confidence.reported_by_amrfinderplus(locus.calls):
+    if not confidence.is_reported(locus.calls, bar):
         return confidence.NOT_COUNTED
     if verdict.confident:
         return "confident" + (f" ({verdict.evidence})" if verdict.evidence else "")
@@ -507,10 +510,11 @@ def amr_rows(result: SampleResult) -> tuple[list[Hit], list[Hit], dict[int, str]
     reported by. The redundant calls on each locus are on All_hits and Pivot.
     """
     counted, check, other, labels = [], [], [], {}
-    for locus, verdict in amr_verdicts(result.hits):
+    bar = confidence.bar_of(result)
+    for locus, verdict in amr_verdicts(result.hits, bar):
         row = replace(locus.shown, primary=True)
-        labels[id(row)] = verdict_text(locus, verdict)
-        if not confidence.reported_by_amrfinderplus(locus.calls):
+        labels[id(row)] = verdict_text(locus, verdict, bar)
+        if not confidence.is_reported(locus.calls, bar):
             other.append(row)
         else:
             (counted if verdict.confident else check).append(row)
@@ -532,15 +536,16 @@ def score_counted_genes(result: SampleResult, known_esbl: frozenset[str] = froze
     result.scores["has_colistin_resistance"] = flags["colistin"]
 
 
-def confident_labels(hits: Sequence[Hit]) -> dict[int, str]:
+def confident_labels(hits: Sequence[Hit],
+                     bar: confidence.Bar = confidence.AUTOMATIC) -> dict[int, str]:
     """id(hit) -> its Confident call cell. Samples are judged separately."""
     by_sample: dict[str, list[Hit]] = {}
     for hit in hits:
         by_sample.setdefault(hit.sample, []).append(hit)
     out: dict[int, str] = {}
     for sample_hits in by_sample.values():
-        for locus, verdict in amr_verdicts(sample_hits):
-            out[id(locus.primary)] = verdict_text(locus, verdict)
+        for locus, verdict in amr_verdicts(sample_hits, bar):
+            out[id(locus.primary)] = verdict_text(locus, verdict, bar)
         for hit in sample_hits:
             if not hit.primary and category(hit) == AMR:
                 out[id(hit)] = "-"   # judged with the primary call on its locus
@@ -548,9 +553,10 @@ def confident_labels(hits: Sequence[Hit]) -> dict[int, str]:
 
 
 def _counted_verdicts(result: SampleResult):
-    """(locus, verdict) for the AMR loci the AMRFinderPlus protein search calls too."""
-    return [(lc, v) for lc, v in amr_verdicts(result.hits)
-            if confidence.reported_by_amrfinderplus(lc.calls)]
+    """(locus, verdict) for the AMR loci that may be counted (see calls.is_reported)."""
+    bar = confidence.bar_of(result)
+    return [(lc, v) for lc, v in amr_verdicts(result.hits, bar)
+            if confidence.is_reported(lc.calls, bar)]
 
 
 def _confident_amr(result: SampleResult) -> set[int]:
@@ -559,8 +565,9 @@ def _confident_amr(result: SampleResult) -> set[int]:
 
 def other_catalogue_genes(result: SampleResult) -> list[str]:
     """'ACRA (megares)' for each confident AMR call AMRFinderPlus does not report."""
-    found = {id(lc.primary) for lc, v in amr_verdicts(result.hits)
-             if v.confident and not confidence.reported_by_amrfinderplus(lc.calls)}
+    bar = confidence.bar_of(result)
+    found = {id(lc.primary) for lc, v in amr_verdicts(result.hits, bar)
+             if v.confident and not confidence.is_reported(lc.calls, bar)}
     seen: "OrderedDict[str, None]" = OrderedDict()
     for hit in sort_hits(h for h in result.hits if id(h) in found):
         seen.setdefault(f"{named(hit)} ({hit.database})", None)
@@ -744,7 +751,7 @@ def write_genome_summary(ws: Worksheet, result: SampleResult, info: RunInfo) -> 
 
     row += 1
     row = _section(ws, row, "Counts (distinct genes, primary calls)")
-    row = _kv(ws, row, "Confident call", confidence.RULE_TEXT)
+    row = _kv(ws, row, "Confident call", confidence.rule_text(confidence.bar_of(result)))
     counts = category_counts(result)
     to_check = amr_to_check(result)
     other = other_catalogue_genes(result)
@@ -1046,7 +1053,8 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
     header_row = 5
     lead = ["Category", "Drug class", "Gene", "Confident call"]
     first_db = len(lead) + 1
-    verdicts = {id(lc.primary): verdict_text(lc, v) for lc, v in amr_verdicts(hits)}
+    bar = confidence.bar_of(result)
+    verdicts = {id(lc.primary): verdict_text(lc, v, bar) for lc, v in amr_verdicts(hits, bar)}
     titles = (lead + db_columns +
               ["Best identity (%)", "Coverage (%)", "Databases", "Location"])
     _write_header(ws, header_row, titles)
@@ -1147,7 +1155,8 @@ def write_genome_workbook(result: SampleResult, path: Path, info: RunInfo | None
             write_hit_table(wb.create_sheet(sheet), chosen)
     write_typing(wb.create_sheet("Typing"), result)
     write_hit_table(wb.create_sheet("All_hits"), ordered, with_category=True,
-                    with_mutation_summary=True)
+                    with_mutation_summary=True,
+                    labels=confident_labels(ordered, confidence.bar_of(result)))
     write_pivot(wb.create_sheet("Pivot"), result, databases)
     wb.save(path)
     return path
@@ -1516,12 +1525,13 @@ def write_cumulative_workbook(results: Sequence[SampleResult], path: Path,
 
     write_typing_matrix(wb.create_sheet("Typing_matrix"), results)
 
-    long_rows = []
+    long_rows, labels = [], {}
     for result in results:
+        labels.update(confident_labels(result.hits, confidence.bar_of(result)))
         for hit in sort_hits(result.hits):
             long_rows.append((hit, (result.sample,)))
     write_hit_table(wb.create_sheet("All_hits"), long_rows,
                     leading=(("Assembly", None),), with_category=True,
-                    with_mutation_summary=True)
+                    with_mutation_summary=True, labels=labels)
     wb.save(path)
     return path

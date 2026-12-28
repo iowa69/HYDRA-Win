@@ -792,6 +792,8 @@ class App:
                 return f"{name} {'Automatic' if value is None else f'≥ {value:g}%'}"
             thresholds = (f"Thresholds: {one('identity', s.min_identity)}, "
                           f"{one('coverage', s.min_coverage)}")
+            if changed := s.changed():
+                thresholds += f" + {len(changed)} more changed"
         threads = (f"{s.resolved_threads()} threads"
                    + (" (Automatic)" if s.threads is None else ""))
         self.settings_summary.configure(text=f"{thresholds}  ·  {threads}")
@@ -1193,10 +1195,26 @@ class DatabasesDialog:
 
 
 class SettingsDialog:
-    """Analysis settings: each one Automatic unless the user enters a value."""
+    """Every analysis setting on one scrolling page, each Automatic until unticked.
 
-    ROWS = (("identity", "Minimum identity", "%"), ("coverage", "Minimum coverage", "%"),
-            ("threads", "Threads", ""))
+    An Automatic row always shows the value it stands for right now, so
+    changing one setting visibly moves those that follow it.
+    """
+
+    #: key -> (label, unit, lowest, highest)
+    ROWS = {
+        "gene_identity": ("Identity to the reference", "%", 0, 100),
+        "gene_coverage": ("Share of the gene present", "%", 0, 100),
+        "partial_coverage": ("List a partial gene from", "%", 0, 100),
+        "mutation_identity": ("Identity of the gene", "%", 0, 100),
+        "mutation_coverage": ("Share of the gene present", "%", 0, 100),
+        "identity": ("Minimum identity", "%", 0, 100),
+        "coverage": ("Minimum coverage", "%", 0, 100),
+        "min_contig": ("Shortest contig searched", "bp", 0, core.MAX_CONTIG_LENGTH),
+        "threads": ("Threads", "", 1, max(cpu_count(), 1)),
+    }
+    #: Dialog key -> core.Settings field, where the two differ.
+    FIELDS = {"identity": "min_identity", "coverage": "min_coverage"}
 
     def __init__(self, app: App):
         self.app = app
@@ -1207,67 +1225,105 @@ class SettingsDialog:
         win.title("Analysis settings")
         win.configure(bg=C["card"])
         win.transient(app.root)
-        win.resizable(False, False)
         pad = int(22 * s)
-        wrap = int(600 * s)
-        body = ttk.Frame(win, style="Card.TFrame", padding=(pad, int(pad * 0.8), pad, pad))
-        body.pack(fill="both", expand=True)
-        tk.Label(body, text="Analysis settings", font=f["h2"], bg=C["card"],
-                 fg=C["text"]).grid(row=0, column=0, columnspan=5, sticky="w")
-        tk.Label(body, font=f["small"], bg=C["card"], fg=C["muted"], justify="left",
-                 wraplength=wrap,
-                 text="Each setting is Automatic unless you untick it and enter a value. The "
-                      "values used are written into every workbook's Summary sheet."
-                 ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(2, int(12 * s)))
-        values = {"identity": (current.min_identity, f"{core.DEFAULT_IDENTITY:g}", 0, 100,
-                               f"Automatic: {core.automatic_text('identity')}"),
-                  "coverage": (current.min_coverage, f"{core.DEFAULT_COVERAGE:g}", 0, 100,
-                               f"Automatic: {core.automatic_text('coverage')}"),
-                  "threads": (current.threads, str(cpu_count()), 1, max(cpu_count(), 1),
-                              f"Automatic: all {cpu_count()} CPU cores")}
+        self.wrap = int(700 * s)
         self.auto: dict[str, tk.BooleanVar] = {}
         self.vars: dict[str, tk.StringVar] = {}
         self.spins: dict[str, ttk.Spinbox] = {}
-        for r, (key, label, unit) in enumerate(self.ROWS, start=2):
-            value, shown, low, high, note = values[key]
-            self.auto[key] = tk.BooleanVar(value=value is None)
-            self.vars[key] = tk.StringVar(value=shown if value is None else f"{value:g}")
-            ttk.Label(body, text=label, style="Bold.Card.TLabel").grid(
-                row=r, column=0, sticky="w", pady=int(4 * s), padx=(0, int(16 * s)))
-            ttk.Checkbutton(body, text="Automatic", variable=self.auto[key],
-                            style="Card.TCheckbutton", command=self._update).grid(
-                row=r, column=1, sticky="w", padx=(0, int(12 * s)))
-            spin = ttk.Spinbox(body, from_=low, to=high, increment=1, width=6,
-                               textvariable=self.vars[key], justify="right")
-            spin.grid(row=r, column=2, sticky="w")
-            self.spins[key] = spin
-            ttk.Label(body, text=unit, style="Card.TLabel").grid(
-                row=r, column=3, sticky="w", padx=(4, int(16 * s)))
-            ttk.Label(body, text=note, style="Muted.Card.TLabel").grid(row=r, column=4,
-                                                                       sticky="w")
-            self.vars[key].trace_add("write", lambda *_: self._update())
-        tk.Label(body, text=core.explain_automatic(), wraplength=wrap, justify="left",
-                 font=f["small"], fg=C["muted"], bg=C["card"]).grid(
-            row=5, column=0, columnspan=5, sticky="w", pady=(int(12 * s), 0))
-        self.error = tk.Label(body, text="", fg=C["fail"], bg=C["card"], font=f["small"],
-                              justify="left", wraplength=wrap)
-        self.error.grid(row=6, column=0, columnspan=5, sticky="w", pady=(int(8 * s), 0))
-        buttons = tk.Frame(body, bg=C["card"])
-        buttons.grid(row=7, column=0, columnspan=5, sticky="ew", pady=(int(10 * s), 0))
-        ttk.Button(buttons, text="Reset to Automatic", command=self.reset).pack(side="left")
-        ttk.Button(buttons, text="OK", style="Primary.TButton", command=self.ok).pack(
-            side="right")
-        ttk.Button(buttons, text="Cancel", command=self.cancel).pack(
+        self.notes: dict[str, ttk.Label] = {}
+        self._busy = True          # no refresh until every row exists
+
+        top = ttk.Frame(win, style="Card.TFrame", padding=(pad, int(pad * 0.8), pad, 0))
+        top.pack(fill="x")
+        tk.Label(top, text="Analysis settings", font=f["h2"], bg=C["card"],
+                 fg=C["text"]).pack(anchor="w")
+        tk.Label(top, font=f["small"], bg=C["card"], fg=C["muted"], justify="left",
+                 wraplength=self.wrap,
+                 text="Leave everything on Automatic to get what NCBI's AMRFinderPlus reports. "
+                      "Untick a setting to choose its value; the Automatic ones adjust to it. "
+                      "What was used is written into every workbook."
+                 ).pack(anchor="w", pady=(2, int(10 * s)))
+
+        # The buttons are packed before the page, so a small screen shortens the
+        # page and never pushes them out of the window.
+        bottom = ttk.Frame(win, style="Card.TFrame", padding=(pad, int(8 * s), pad, pad))
+        bottom.pack(side="bottom", fill="x")
+        self.error = tk.Label(bottom, text="", fg=C["fail"], bg=C["card"], font=f["small"],
+                              justify="left", wraplength=self.wrap)
+        self.error.pack(anchor="w")
+        ttk.Button(bottom, text="Reset to Automatic", command=self.reset).pack(side="left")
+        ttk.Button(bottom, text="OK", style="Primary.TButton", command=self.ok).pack(side="right")
+        ttk.Button(bottom, text="Cancel", command=self.cancel).pack(
             side="right", padx=(0, int(8 * s)))
+
+        middle = tk.Frame(win, bg=C["border"])
+        middle.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(middle, bg=C["card"], highlightthickness=0, bd=0)
+        bar = ttk.Scrollbar(middle, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y", pady=1)
+        self.canvas.pack(side="left", fill="both", expand=True, pady=1)
+        page = self.page = ttk.Frame(self.canvas, style="Card.TFrame",
+                                     padding=(pad, int(6 * s), pad, int(12 * s)))
+        inside = self.canvas.create_window(0, 0, anchor="nw", window=page)
+        page.bind("<Configure>", lambda _e: self.canvas.configure(
+            scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(inside,
+                                                                            width=e.width))
+        page.columnconfigure(4, weight=1)
+        self._row = 0
+
+        self._section("Which genes count",
+                      "Decides what the Summary, the AMR genes sheet and the matrix list as "
+                      "found. Everything else goes to the AMR_to_check sheet with the reason.")
+        self._setting("gene_identity", current.gene_identity)
+        self._setting("gene_coverage", current.gene_coverage)
+        self.count_other = tk.BooleanVar(value=current.count_other)
+        self._tick("Also count genes that AMRFinderPlus does not report", self.count_other,
+                   "Mostly the bacterium's own pumps and regulators. Automatic: off.")
+
+        self._section("Partial genes and point mutations", "")
+        self._setting("partial_coverage", current.partial_coverage)
+        self._heading("To read a gene for point mutations:")
+        self._setting("mutation_identity", current.mutation_identity)
+        self._setting("mutation_coverage", current.mutation_coverage)
+
+        self._section("Searching the databases",
+                      "How close a match must be to be listed at all. A lower value adds rows "
+                      "to check; it does not add counted genes.")
+        self.preset = tk.StringVar()
+        ttk.Label(page, text="Use the cut-offs of", style="Bold.Card.TLabel").grid(
+            row=self._row, column=0, sticky="w", pady=int(4 * s), padx=(0, int(16 * s)))
+        box = ttk.Combobox(page, textvariable=self.preset, values=list(core.PRESETS),
+                           state="readonly", width=26)
+        box.grid(row=self._row, column=1, columnspan=4, sticky="w")
+        box.bind("<<ComboboxSelected>>", lambda _e: self.use_preset(self.preset.get()))
+        box.bind("<MouseWheel>", lambda _e: "break")   # scrolling must not change a setting
+        self._row += 1
+        self._setting("identity", current.min_identity)
+        self._setting("coverage", current.min_coverage)
+        self._heading("Or one database at a time (over the two values above):")
+        for name in core.NUCLEOTIDE:
+            own = current.per_database.get(name, (None, None))
+            for kind, value in zip(("identity", "coverage"), own):
+                self._setting(f"{name}.{kind}", value,
+                              label=f"{core._short(name)}, {kind}", unit="%")
+
+        self._section("Assembly and speed", "")
+        self._setting("min_contig", current.min_contig)
+        self._setting("threads", current.threads)
+        self._section("What Automatic means", core.explain_automatic())
+
         win.bind("<Return>", lambda _e: self.ok())
         win.bind("<Escape>", lambda _e: self.cancel())
+        for event, step in (("<MouseWheel>", None), ("<Button-4>", -1), ("<Button-5>", 1)):
+            win.bind(event, lambda e, step=step: self._wheel(e, step))
+        for event, step in (("<Prior>", -1), ("<Next>", 1)):
+            win.bind(event, lambda _e, step=step: self.canvas.yview_scroll(step, "pages"))
         win.protocol("WM_DELETE_WINDOW", self.cancel)
+        self._busy = False
         self._update()
-        win.update_idletasks()
-        root = app.root
-        x = root.winfo_rootx() + (root.winfo_width() - win.winfo_reqwidth()) // 2
-        y = root.winfo_rooty() + max(0, (root.winfo_height() - win.winfo_reqheight()) // 3)
-        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self._place()
         win.deiconify()
         if app.quiet:
             win.attributes("-topmost", True)
@@ -1276,6 +1332,81 @@ class SettingsDialog:
         except tk.TclError:
             pass
 
+    # ------------------------------------------------------------- building
+    def _place(self) -> None:
+        """As tall as the page needs and the screen allows, centred on the window."""
+        win, root = self.win, self.app.root
+        win.update_idletasks()
+        left, top, right, bottom = _work_area(root)
+        width = min(self.page.winfo_reqwidth() + int(20 * self.app.scale), right - left)
+        rest = sum(w.winfo_reqheight() for w in win.winfo_children()
+                   if w is not self.canvas.master)
+        title_bar = int(40 * self.app.scale)
+        height = min(rest + self.page.winfo_reqheight() + 2, bottom - top - title_bar)
+        x = root.winfo_rootx() + (root.winfo_width() - width) // 2
+        y = root.winfo_rooty() + (root.winfo_height() - height) // 3
+        x = max(left, min(x, right - width))
+        y = max(top, min(y, bottom - height - title_bar))
+        win.geometry(f"{width}x{height}+{x}+{y}")
+        win.minsize(min(width, int(480 * self.app.scale)), min(height, int(320 * self.app.scale)))
+
+    def _wheel(self, event, step) -> None:
+        if step is None:
+            step = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(3 * step, "units")
+
+    def _section(self, title: str, text: str) -> None:
+        f, s = self.app.fonts, self.app.scale
+        tk.Label(self.page, text=title, font=f["h2"], bg=C["card"], fg=C["accent"]).grid(
+            row=self._row, column=0, columnspan=5, sticky="w",
+            pady=(int(14 * s) if self._row else 0, 0))
+        self._row += 1
+        if text:
+            tk.Label(self.page, text=text, font=f["small"], bg=C["card"], fg=C["muted"],
+                     justify="left", wraplength=self.wrap).grid(
+                row=self._row, column=0, columnspan=5, sticky="w", pady=(0, int(4 * s)))
+            self._row += 1
+
+    def _heading(self, text: str) -> None:
+        ttk.Label(self.page, text=text, style="Muted.Card.TLabel").grid(
+            row=self._row, column=0, columnspan=5, sticky="w", pady=(int(6 * self.app.scale), 0))
+        self._row += 1
+
+    def _tick(self, text: str, variable: tk.BooleanVar, note: str) -> None:
+        ttk.Checkbutton(self.page, text=text, variable=variable, style="Card.TCheckbutton",
+                        command=self._update).grid(row=self._row, column=0, columnspan=5,
+                                                   sticky="w", pady=(int(4 * self.app.scale), 0))
+        ttk.Label(self.page, text=note, style="Muted.Card.TLabel").grid(
+            row=self._row + 1, column=0, columnspan=5, sticky="w")
+        self._row += 2
+
+    def _setting(self, key: str, value, *, label: str = "", unit: str = "") -> None:
+        s, r = self.app.scale, self._row
+        low, high = 0, 100
+        if key in self.ROWS:
+            label, unit, low, high = self.ROWS[key]
+        self.auto[key] = tk.BooleanVar(value=value is None)
+        self.vars[key] = tk.StringVar(value="" if value is None else f"{value:g}")
+        ttk.Label(self.page, text=label, style="Bold.Card.TLabel").grid(
+            row=r, column=0, sticky="w", pady=int(3 * s), padx=(0, int(16 * s)))
+        ttk.Checkbutton(self.page, text="Automatic", variable=self.auto[key],
+                        style="Card.TCheckbutton", command=self._update).grid(
+            row=r, column=1, sticky="w", padx=(0, int(12 * s)))
+        spin = ttk.Spinbox(self.page, from_=low, to=high, increment=100 if unit == "bp" else 1,
+                           width=8, textvariable=self.vars[key], justify="right")
+        spin.grid(row=r, column=2, sticky="w")
+        # Turning the wheel over a value scrolls the page, never the value.
+        for event, step in (("<MouseWheel>", None), ("<Button-4>", -1), ("<Button-5>", 1)):
+            spin.bind(event, lambda e, step=step: (self._wheel(e, step), "break")[1])
+        self.spins[key] = spin
+        ttk.Label(self.page, text=unit, style="Card.TLabel").grid(
+            row=r, column=3, sticky="w", padx=(4, int(16 * s)))
+        self.notes[key] = ttk.Label(self.page, text="", style="Muted.Card.TLabel")
+        self.notes[key].grid(row=r, column=4, sticky="w")
+        self.vars[key].trace_add("write", lambda *_: self._update())
+        self._row += 1
+
+    # --------------------------------------------------------------- values
     def set(self, key: str, value: str | None) -> None:
         """Set one value as a user would (None ticks Automatic)."""
         self.auto[key].set(value is None)
@@ -1283,32 +1414,101 @@ class SettingsDialog:
             self.vars[key].set(value)
         self._update()
 
-    def parse(self) -> core.Settings:
-        return core.Settings.parse(**{
-            key: "" if self.auto[key].get() else self.vars[key].get() for key in self.vars})
+    def use_preset(self, name: str) -> None:
+        """Another tool's database cut-offs, for every database."""
+        identity, coverage = core.PRESETS[name]
+        for key in self.vars:
+            if "." in key:
+                self.auto[key].set(True)
+        self.set("identity", None if identity is None else f"{identity:g}")
+        self.set("coverage", None if coverage is None else f"{coverage:g}")
+
+    def parse(self, skip=()) -> core.Settings:
+        """The settings shown; the keys in *skip* are read as Automatic."""
+        text = {key: "" if self.auto[key].get() or key in skip else self.vars[key].get()
+                for key in self.vars}
+        own = {name: (text.pop(f"{name}.identity"), text.pop(f"{name}.coverage"))
+               for name in core.NUCLEOTIDE}
+        return core.Settings.parse(**text, count_other=self.count_other.get(), per_database=own)
+
+    def _problem(self, key: str) -> str:
+        """What is wrong with the value typed for *key* on its own, if anything."""
+        if self.auto[key].get():
+            return ""
+        try:
+            self.parse(skip=[other for other in self.vars if other != key])
+        except core.SettingsError as exc:
+            # Judged alone, a value can seem to contradict an Automatic one.
+            if key != "partial_coverage" or not self._is_percent(key):
+                return str(exc)
+        return ""
+
+    def _is_percent(self, key: str) -> bool:
+        try:
+            return core.parse_percent(self.vars[key].get(), key) is not None
+        except core.SettingsError:
+            return False
 
     def _update(self) -> bool:
-        problems = {}
-        for key, spin in self.spins.items():
-            spin.configure(state="disabled" if self.auto[key].get() else "normal")
-            if self.auto[key].get():
-                spin.configure(style="TSpinbox")
-                continue
+        if self._busy:
+            return False
+        self._busy = True
+        try:
+            problems = {key: text for key in self.vars if (text := self._problem(key))}
+            clash = ""
             try:
-                core.Settings.parse(**{key: self.vars[key].get()})
-            except core.SettingsError as exc:
-                problems[key] = str(exc)
-            spin.configure(style="Invalid.TSpinbox" if key in problems else "TSpinbox")
-        self.error.configure(text=next(iter(problems.values()), ""))
-        return not problems
+                shown = self.parse(skip=problems)
+            except core.SettingsError as exc:      # valid values that contradict each other
+                clash = str(exc)
+                shown = self.parse(skip=[*problems, "partial_coverage"])
+            for key, spin in self.spins.items():
+                automatic = self.auto[key].get()
+                value, note = self._automatic(key, shown)
+                if automatic:
+                    self.vars[key].set(value)
+                self.notes[key].configure(text=note if automatic else "set by you")
+                bad = key in problems or (clash and key == "partial_coverage")
+                spin.configure(state="disabled" if automatic else "normal",
+                               style="Invalid.TSpinbox" if bad else "TSpinbox")
+            own = any(pair != (None, None) for pair in shown.per_database.values())
+            self.preset.set(next((name for name, pair in core.PRESETS.items() if not own
+                                  and pair == (shown.min_identity, shown.min_coverage)),
+                                 core.CUSTOM_PRESET))
+            self.error.configure(text=next(iter(problems.values()), clash))
+            return not problems and not clash
+        finally:
+            self._busy = False
+
+    def _automatic(self, key: str, shown: core.Settings) -> tuple[str, str]:
+        """(value, explanation) of *key* under Automatic, given the other settings."""
+        if key == "threads":
+            return str(cpu_count()), "all CPU cores"
+        if "." in key:
+            name, kind = key.split(".")
+            value, source = shown.cutoff(name, kind)
+            return f"{value:g}", {"all": "same as every database",
+                                  "counted": "lowered to match which genes count",
+                                  "own": ""}.get(source, "this database's usual cut-off")
+        if key in ("identity", "coverage"):
+            return f"{shown.resolved(self.FIELDS[key]):g}", core.automatic_text(key)
+        value = shown.resolved(key)
+        return f"{value:g}", {
+            "gene_identity": "NCBI's own cut-off for each gene family; this where it has none",
+            "gene_coverage": "a complete gene, as AMRFinderPlus defines it",
+            "partial_coverage": ("AMRFinderPlus's own limit" if shown.gene_coverage is None
+                                 or shown.gene_coverage >= 50
+                                 else "lowered to match which genes count"),
+            "mutation_identity": "the vendored Hydra engine's rule",
+            "mutation_coverage": "the vendored Hydra engine's rule",
+            "min_contig": "every contig"}[key]
 
     def reset(self) -> None:
-        self.set("identity", None)
-        self.set("coverage", None)
-        self.set("threads", None)
-        self.vars["identity"].set(f"{core.DEFAULT_IDENTITY:g}")
-        self.vars["coverage"].set(f"{core.DEFAULT_COVERAGE:g}")
-        self.vars["threads"].set(str(cpu_count()))
+        self._busy = True
+        for variable in self.auto.values():
+            variable.set(True)
+        self.count_other.set(False)
+        self._busy = False
+        self._update()
 
     def ok(self) -> bool:
         try:

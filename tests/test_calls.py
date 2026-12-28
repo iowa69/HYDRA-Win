@@ -118,12 +118,13 @@ def test_the_cumulative_summary_lists_what_to_check(tmp_path):
     assert rows["g2"][excel.TO_CHECK_TITLE] in ("", None)
 
 
-def test_the_settings_dialog_says_the_bar_is_fixed():
+def test_the_settings_page_says_whose_rules_automatic_follows():
     from hydra_win import core
 
     text = core.explain_automatic()
     assert "confident" in text and "90%" in text
-    assert "not a setting" in text
+    assert "rules AMRFinderPlus itself applies" in text
+    assert "every workbook says so" in text
 
 
 # ---- AMRFinderPlus's curated cut-offs (HYDRA-WIN PATCH 5) ----------------------
