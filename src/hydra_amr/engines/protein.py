@@ -588,6 +588,9 @@ class ProteinScreener:
         fusions = self._fusion_parts(handle)
         merged = merge_hsps(hsps, query_scale=3.0)
         per_sample: dict[str, list[tuple]] = {}
+        # HYDRA-WIN PATCH 19: the susceptible references are collected here,
+        # before the POINT filter below can discard them. See the diversion.
+        per_sample_susceptible: dict[str, list[tuple]] = {}
         for hit in merged:
             meta = handle.meta_for(hit.sseqid)
             if not meta:
@@ -598,6 +601,20 @@ class ProteinScreener:
             catalog = self.catalog(organism_by_sample.get(piece.sample))
             accession = meta.get("accession", "")
             if accession in catalog.suppress:
+                continue
+            # HYDRA-WIN PATCH 19: divert the susceptible references before the
+            # POINT filter. They are catalogued with element_subtype POINT - the
+            # installed AMRProt gives amrR exactly that - so the filter below
+            # dropped every one of them before it could reach per_sample, and
+            # _call_susceptible, which reads per_sample, was handed nothing at
+            # all. The whole SUSCEPTIBLEX path was dead: a mosaic PBP or a
+            # diverged mgrB that resistance depends on was never called. They
+            # are reported only through _call_susceptible, by divergence, so
+            # they are kept out of the acquired-gene list either way.
+            if accession in catalog.susceptible:
+                if hit.coverage_pct >= thresholds.protein_partial_coverage:
+                    per_sample_susceptible.setdefault(
+                        piece.sample, []).append((hit, piece, meta))
                 continue
             # Reference proteins that exist only to anchor point mutations (gyrA,
             # rpoB, the PBPs) are core housekeeping genes present in every genome;
@@ -614,7 +631,7 @@ class ProteinScreener:
             # hierarchy there too, and keep the default rule.
             rules = self.family_rules()
             assignment = None
-            if rules is None or accession in catalog.susceptible:
+            if rules is None:
                 if hit.identity_pct < thresholds.protein_min_identity:
                     continue
             else:
@@ -638,7 +655,9 @@ class ProteinScreener:
             per_sample.setdefault(piece.sample, []).append((hit, piece, meta, assignment))
 
         out: dict[str, list[Hit]] = {}
-        for sample, entries in per_sample.items():
+        for sample in list(dict.fromkeys(
+                list(per_sample) + list(per_sample_susceptible))):
+            entries = per_sample.get(sample, [])
             entries = deduplicate(
                 entries,
                 key_span=lambda e: (e[0].query_start + e[1].offset, e[0].query_end + e[1].offset),
@@ -690,7 +709,8 @@ class ProteinScreener:
                 ))
             # Mosaic PBP-style calls: identity *below* the catalogued cutoff is the signal.
             hits.extend(self._call_susceptible(
-                sample, entries, self.catalog(organism_by_sample.get(sample))))
+                sample, per_sample_susceptible.get(sample, []),
+                self.catalog(organism_by_sample.get(sample))))
             hits.sort(key=lambda h: (h.sequence, h.start))
             out[sample] = hits
 

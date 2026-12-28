@@ -203,6 +203,70 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
                       so it falls below the running maximum instead of being
                       made positive.
 
+14. typing/organisms/sagalactiae.py - _call_markers() decided CC17 from srr2
+                      alone and stated, in the CC17_marker field and again in a
+                      note, that "hvgA is not called by this module". hvgA is
+                      this panel's direct CC17 marker and has had a full spec
+                      with a measured identity gap for some time; the denials
+                      predate it and were never revisited. A report could grade
+                      hvgA intact at 100% identity over all 522 residues and
+                      deny having called it twice in the same output, and hvgA
+                      intact with srr2 absent read "argues against CC17" -
+                      inverted on the marker that identifies the hypervirulent
+                      neonatal-meningitis clone. The call now rests on hvgA
+                      when it is callable, with srr2 as the companion, and the
+                      honesty note appears only when hvgA genuinely is not
+                      callable.
+
+15. typing/organisms/saureus.py - _describe_lesion() translated the span BLAST
+                      aligned rather than the gene. An alignment routinely
+                      stops a base or two short of either end of a healthy
+                      gene, which starts the translation off the start codon
+                      and makes "not a multiple of three" meaningless: a
+                      281-residue blaZ identical to the reference, clipped by
+                      one base, was reported frameshifted - a dead
+                      penicillinase, so a penicillin-susceptible isolate. The
+                      gene's own boundaries are now recovered from the
+                      reference offsets before anything is translated, and a
+                      gene that runs off the end of its contig returns "not
+                      determined" instead of asserting a frameshift it cannot
+                      see. A true single-base deletion still reports as one.
+
+16. report/tables.py - _coverage_glyph() sampled the single base at each bin's
+                      left edge, so a gene covered 2-1500 of 1500 rendered
+                      ".==============": one missing base blanked the first
+                      hundred, and an alignment shorter than a bin that fell
+                      between two sampled positions vanished from the map. It
+                      now measures how much of each bin is covered, after
+                      merging overlapping spans. It also raised AttributeError
+                      on a hit whose coverage string is None.
+
+17. report/html.py - Jaccard distance between two all-zero rows is 0/0, so any
+                      cohort with two samples carrying no hits made pdist
+                      return NaN and linkage raise, and the whole heatmap fell
+                      back to prevalence ordering without a word. Two
+                      identically empty samples are identical: distance 0.
+
+18. report/html.py - the table sort read parseFloat, which stops at the first
+                      non-digit, so "24-001" and "24-002" both became 24 and
+                      compared equal - as did the ISO dates, locus names like
+                      23S_rRNA, and the "100/98" identity cells, none of which
+                      sorted at all. Only a value numeric end to end now sorts
+                      as a number; the rest sort as text, which already handles
+                      embedded digits. Rows are reattached through a fragment
+                      rather than one reflow each.
+
+19. engines/protein.py - the susceptible references are catalogued with
+                      element_subtype POINT - the installed AMRProt gives amrR
+                      exactly that - and the POINT filter ran before anything
+                      was appended to per_sample. _call_susceptible reads
+                      per_sample, so it was handed nothing at all and the
+                      entire SUSCEPTIBLEX path was dead: a mosaic PBP, or an
+                      mgrB diverged far enough for resistance to depend on it,
+                      was never called. They are now diverted into their own
+                      list before that filter and reported only by divergence,
+                      which keeps them out of the acquired-gene list as before.
+
 Patches 3 to 6 and 8 belong upstream: 3 and 4 are needed by any Hydra that has
 more than Kleborate's sketch, and 5, 6 and 8 by any Hydra that reports
 AMRFinderPlus or gene calls, on Linux too.
