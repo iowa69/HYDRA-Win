@@ -116,16 +116,18 @@ read it as KPC-2.
 
 | Sheet | What it holds |
 | --- | --- |
-| `AMR_genes` | Every resistance hit from every database, with its contig, position, identity and coverage. The *Confident call* column says, for each, whether it is counted, to check (and why) or not counted. |
+| `AMR_genes` | The resistance genes the Summary counts, one row per gene, with contig, position, identity and coverage. Stress genes (metals, biocides, heat) follow them. |
+| `AMR_to_check` | Everything that looked like a resistance gene but is not counted, with the reason: genes to check first, then genes only other catalogues list. |
 | `Point_mutations` | Each mutation: what changed, where, and what it means. |
 | `Virulence` | Virulence genes. |
 | `Plasmids` | Plasmid replicons. |
 | `Typing` | Every typing call, with the evidence it rests on and its caveats. |
 | `All_hits` | Every hit of every kind. |
-| `Pivot` | Each gene against each database, coloured by identity. |
+| `Pivot` | Each gene against each database, coloured by identity. The *Confident call* column says whether a resistance gene is counted. |
 
-When several databases find the same gene, one call is the primary one. The others stay
-on the sheets in grey, marked `Primary call = no`, and are not counted twice. Colours
+When several databases find the same resistance gene, it is shown once, under NCBI
+AMRFinderPlus's name. The other databases' calls stay on `All_hits` in grey, marked
+`Primary call = no`, and are not counted twice. Colours
 run from green (100% identity) through yellow and orange to red as identity falls.
 Point mutations are blue, broken genes orange, and a gene cut by a contig end grey.
 
@@ -141,7 +143,8 @@ Point mutations are blue, broken genes orange, and a gene cut by a contig end gr
 
 With **Cumulative_results.xlsx** ticked and two or more genomes, the results folder also
 holds `Cumulative_results.xlsx`: a *Summary* with one row per genome, and matrices of
-genomes against AMR genes, mutations, virulence genes, plasmids and typing calls.
+genomes against AMR genes, mutations, virulence genes, plasmids and typing calls. The AMR
+matrix holds the same genes the Summary counts; the rest are on its `AMR_to_check` sheet.
 
 <p align="center"><img src="docs/screenshots/07-cumulative-summary.png" alt="Cumulative summary, one row per genome" width="900"></p>
 

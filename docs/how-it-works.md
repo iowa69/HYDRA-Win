@@ -37,7 +37,7 @@ with the thresholds in [Settings](../README.md#settings), and their hits are all
 ### What the Summary counts
 
 The settings decide what is *found*. What is *counted* is fixed: the Summary, the window
-and `Cumulative_results.xlsx` count an AMR gene only when it is a **confident call**:
+and every sheet of both workbooks count an AMR gene only when it is a **confident call**:
 
 * at least one database at that locus matches it at **>= 90% identity over >= 90% of
   the reference gene** (in the AMRFinderPlus protein search, at the family's curated
@@ -51,8 +51,12 @@ and `Cumulative_results.xlsx` count an AMR gene only when it is a **confident ca
   and its sheet row says `not counted: AMRFinderPlus does not report this gene`.
 
 Every other AMR hit is listed under **AMR genes to check**, with the reason
-(`blaTEM-1 (partial: 72.4% of the reference gene)`), and every hit stays on its sheet
-with a **Confident call** column. A drug class is listed when a counted gene *or* an
+(`blaTEM-1 (partial: 72.4% of the reference gene)`). Whatever is not counted is on the
+**AMR_to_check** sheet, and every raw hit is on **All_hits**. A counted gene has one name
+everywhere, the one the AMRFinderPlus protein search gives it, whichever database's call
+is primary, and that search's finding is judged first: a stop codon it sees is not
+outvoted by a nucleotide match. The resistance score, ESBL, carbapenemase and colistin
+rows rest on counted genes and established mutations only. A drug class is listed when a counted gene *or* an
 established point mutation is behind it, so `gyrA` S83I puts quinolones on the Summary
 with no *qnr* gene present.
 
@@ -231,13 +235,14 @@ For each genome, `<results>\<genome>\<genome>.xlsx` contains these sheets:
 | Sheet | Contents |
 | --- | --- |
 | `Summary` | Any analysis not performed because a database is missing (first, highlighted), species, MLST scheme/ST/profile, scores (resistance 0-3, ESBL, carbapenemase, colistin, virulence), counts per category (AMR genes: confident calls the AMRFinderPlus search makes too), detected genes per category, the AMR genes to check with the reason, the confident calls only other catalogues make (not counted), each point mutation and disruption in one sentence with its resistance, lineage/serotype typing, assembly QC, the settings used, and database versions and thresholds |
-| `AMR_genes` | Every acquired AMR hit and every stress hit (biocide/metal/heat), with a *Confident call* column (`confident`, or `check:` and the reason) |
+| `AMR_genes` | The AMR genes the Summary counts, one row per locus, then the stress genes (biocide/metal/heat). *Confident call* names the database that confirmed the gene when it was not the AMRFinderPlus search itself |
+| `AMR_to_check` | Every AMR locus that is not counted: `check:` and the reason, then `not counted:` for those only other catalogues call |
 | `Point_mutations` | Resistance point mutations and gene disruptions: what changed, where and what it means first, then the raw hit columns (see below) |
 | `Virulence` | Virulence factor hits |
 | `Plasmids` | Plasmid replicon hits |
 | `Typing` | Every typing call for this genome: the species, MLST, the organism-specific schemes grouped by organism, the lineage/element schemes and the serotype loci. Each row carries **the evidence the call rests on** (alleles, residues, identity and coverage, contig coordinates, database version) and **its caveats** (what is provisional, what disagreed, what could not be determined). See [Organism-specific typing](#organism-specific-typing) |
 | `All_hits` | Every hit in every category; mutation calls carry a one-line *Mutation: what changed* |
-| `Pivot` | One row per locus, grouped by category and drug class, with one column per database. Each cell holds that database's % identity and is colour-coded; for a mutation it holds the change itself (`S83I`, `G134AfsTer11`) |
+| `Pivot` | One row per locus, grouped by category and drug class, with the *Confident call* verdict and one column per database. Each cell holds that database's % identity and is colour-coded; for a mutation it holds the change itself (`S83I`, `G134AfsTer11`) |
 
 Every hit row has the contig, start, end and strand, plus gene, database, % identity,
 % coverage, drug class/subclass, product, accession, element type, method, resolution
@@ -245,7 +250,7 @@ and note.
 
 When several databases find the same locus, upstream Hydra marks one call as primary.
 The other calls stay in the sheets in grey, with `Primary call = no`. They aren't
-counted.
+counted. The AMR sheets show one row per locus; its other calls are on `All_hits`.
 
 Colours: green for 100% identity, then light green, yellow, orange and red as identity
 falls. Point mutations are blue, gene disruptions orange, and a gene cut by a contig
@@ -257,7 +262,8 @@ contains:
 | Sheet | Contents |
 | --- | --- |
 | `Summary` | One row per assembly: the headline organism typing, every typing call, each mutation and its resistance |
-| `AMR_matrix` | Assembly × gene matrix of primary calls, colour-coded by identity, with the drug class above each gene |
+| `AMR_matrix` | Assembly × gene matrix of the counted AMR genes and the stress genes, colour-coded by identity, with the drug class above each gene. *AMR genes (n)* is the Summary's count |
+| `AMR_to_check` | Every AMR locus left out of the matrix, with its assembly and the reason |
 | `Mutations_matrix` | Assembly × gene; each cell states the change(s) the assembly carries (`S83L; D87N`, `G134AfsTer11`), with the resistance above each gene |
 | `Virulence_matrix` | Same layout, for virulence genes |
 | `Plasmids_matrix` | Same layout, for plasmid replicons |

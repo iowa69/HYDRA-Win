@@ -20,7 +20,7 @@ Portable Windows build of [Hydra](https://github.com/iowa69/hydra) (vendored at 
 
 **Input:** FASTA assemblies (`.fasta`, `.fa`, `.fna`, `.fas`, optionally `.gz`). Reads (FASTQ) aren't analysed.
 
-**Output:** one Excel workbook per genome (Summary, AMR_genes, Point_mutations, Virulence, Plasmids, Typing, All_hits, Pivot), plus an optional `Cumulative_results.xlsx` (Summary, AMR_matrix, Mutations_matrix, Virulence_matrix, Plasmids_matrix, Typing_matrix, All_hits).
+**Output:** one Excel workbook per genome (Summary, AMR_genes, AMR_to_check, Point_mutations, Virulence, Plasmids, Typing, All_hits, Pivot), plus an optional `Cumulative_results.xlsx` (Summary, AMR_matrix, AMR_to_check, Mutations_matrix, Virulence_matrix, Plasmids_matrix, Typing_matrix, All_hits).
 
 **Headless:** `HYDRA-Win.exe --cli <fasta...> --out DIR [--cumulative] [--min-identity PCT] [--min-coverage PCT] [--threads N]`; `--import-db FOLDER` installs the downloaded databases from a copy; `--db-status` prints what is installed.
 
