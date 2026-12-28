@@ -121,3 +121,44 @@ def test_the_scores_rest_on_counted_genes_only():
     whole = _result("g")
     excel.score_counted_genes(whole)
     assert whole.scores["has_carbapenemase"] is True and whole.scores["resistance_score"] == 2
+
+
+def test_one_gene_gets_one_verdict_whatever_order_the_hits_arrive_in(tmp_path):
+    """A redundant call joins the locus it overlaps most, not the first one.
+
+    All_hits was judged from a sorted copy of the hits while every other sheet
+    used the engine's own order, so one workbook could call the same gene
+    partial on one sheet and confident on another.
+    """
+    def built(order):
+        result = _result("g3", kpc=False)
+        partial = _hit("g3", "protein", "blaFOO", start=1, end=500,
+                       coverage=80.0, resolution="PARTIAL", method="PARTIALX")
+        whole = _hit("g3", "protein", "blaBAR", start=600, end=1100, method="EXACTX")
+        wide = _hit("g3", "megares", "BLAFOO-OPERON", start=1, end=1100, primary=False)
+        result.hits = result.hits + ([whole, partial, wide] if order
+                                     else [partial, whole, wide])
+        return result
+
+    verdicts = []
+    for order in (0, 1):
+        wb = _genome(tmp_path, built(order))
+        listed = {r["Gene"]: r["Confident call"]
+                  for r in _table(wb["AMR_genes"]) + _table(wb["AMR_to_check"])}
+        everywhere = {r["Gene"]: r["Confident call"] for r in _table(wb["All_hits"])
+                      if r["Gene"] == "blaFOO"}
+        assert listed["blaFOO"] == everywhere["blaFOO"], (order, listed, everywhere)
+        verdicts.append(listed["blaFOO"])
+    assert verdicts[0] == verdicts[1]
+    assert verdicts[0].startswith("check: partial")
+
+
+def test_a_call_with_no_primary_at_its_locus_is_still_listed(tmp_path):
+    """An orphan was stamped '-' on All_hits and left off both AMR sheets."""
+    result = _result("g4", kpc=False)
+    result.hits += [_hit("g4", "megares", "AAC6-PRIME", start=200000, end=200600,
+                         primary=False)]
+    wb = _genome(tmp_path, result)
+    listed = {r["Gene"]: r["Confident call"]
+              for r in _table(wb["AMR_genes"]) + _table(wb["AMR_to_check"])}
+    assert "AAC6-PRIME" in listed and listed["AAC6-PRIME"] != "-"

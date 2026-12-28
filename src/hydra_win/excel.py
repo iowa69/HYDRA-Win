@@ -484,7 +484,11 @@ def amr_verdicts(hits: Sequence[Hit], bar: confidence.Bar = confidence.AUTOMATIC
     """Every primary AMR gene locus among *hits* (one sample), judged once."""
     out = []
     for lc in group_loci(list(hits)):
-        if lc.primary.primary and lc.category == AMR:
+        # A redundant call that found no home becomes its own locus with the
+        # flag unset. It is still an AMR gene the reader must see, so it is
+        # judged like any other instead of falling off both sheets.
+        if lc.category == AMR and (lc.primary.primary
+                                   or not any(c.primary for c in lc.calls)):
             # The call shown is judged first: a stop codon the protein search
             # found must not be outvoted by a nucleotide match made primary.
             shown = lc.shown
@@ -544,10 +548,12 @@ def confident_labels(hits: Sequence[Hit],
         by_sample.setdefault(hit.sample, []).append(hit)
     out: dict[int, str] = {}
     for sample_hits in by_sample.values():
+        judged: set[int] = set()
         for locus, verdict in amr_verdicts(sample_hits, bar):
             out[id(locus.primary)] = verdict_text(locus, verdict, bar)
+            judged.update(id(call) for call in locus.calls)
         for hit in sample_hits:
-            if not hit.primary and category(hit) == AMR:
+            if not hit.primary and category(hit) == AMR and id(hit) in judged:
                 out[id(hit)] = "-"   # judged with the primary call on its locus
     return out
 
@@ -984,11 +990,17 @@ class Locus:
         return confidence.amrfinderplus_call(self.calls) or self.primary
 
 
+def _shared_bases(a: Hit, b: Hit) -> int:
+    """How many bases of *a* and *b* overlap, 0 when they do not."""
+    lo_a, hi_a = sorted((a.start, a.end))
+    lo_b, hi_b = sorted((b.start, b.end))
+    return max(0, min(hi_a, hi_b) - max(lo_a, lo_b) + 1)
+
+
 def _overlap(a: Hit, b: Hit) -> bool:
     lo_a, hi_a = sorted((a.start, a.end))
     lo_b, hi_b = sorted((b.start, b.end))
-    shared = min(hi_a, hi_b) - max(lo_a, lo_b) + 1
-    return shared >= 0.6 * min(hi_a - lo_a + 1, hi_b - lo_b + 1)
+    return _shared_bases(a, b) >= 0.6 * min(hi_a - lo_a + 1, hi_b - lo_b + 1)
 
 
 def group_loci(hits: Sequence[Hit]) -> list[Locus]:
@@ -1001,11 +1013,16 @@ def group_loci(hits: Sequence[Hit]) -> list[Locus]:
     for hit in hits:
         if hit.primary:
             continue
-        home = next((locus for locus in loci
-                     if locus.category != MUTATION
-                     and locus.primary.sequence == hit.sequence
-                     and locus.primary.element_type == hit.element_type
-                     and _overlap(locus.primary, hit)), None)
+        # The best overlap, not the first: which loci a redundant call could
+        # join must not depend on the order the hits arrive in, or two sheets
+        # built from two orderings of one sample would disagree.
+        candidates = [locus for locus in loci
+                      if locus.category != MUTATION
+                      and locus.primary.sequence == hit.sequence
+                      and locus.primary.element_type == hit.element_type
+                      and _overlap(locus.primary, hit)]
+        home = max(candidates, key=lambda locus: (
+            _shared_bases(locus.primary, hit), locus.primary.gene), default=None)
         if home is None:
             loci.append(Locus(primary=hit, calls=[hit]))
         else:
@@ -1102,7 +1119,8 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
             if cat != MUTATION and call.gene != p.gene:
                 cell.comment = Comment(f"{name}: {call.gene}", "HYDRA-Win")
         tail_col = first_db + len(db_columns)
-        best = max(locus.calls, key=lambda h: h.identity_pct)
+        best = max(locus.calls, key=lambda h: (h.coverage_pct >= bar.coverage,
+                                               h.identity_pct))
         strand = p.strand or "+"
         where = f"{p.sequence}:{min(p.start, p.end)}-{max(p.start, p.end)} ({strand})"
         detail = mutation_detail(p) if cat == MUTATION else None
@@ -1115,6 +1133,9 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
         best_cell = ws.cell(row=row, column=tail_col)
         best_cell.fill = _fill(MUTATION_COLOUR if cat == MUTATION
                                else identity_colour(best.identity_pct))
+        tail_font = weak_font(best)
+        if tail_font is not None:
+            best_cell.font = tail_font
 
     ws.freeze_panes = ws.cell(row=header_row + 1, column=4)
     ws.column_dimensions["D"].width = 34
@@ -1154,9 +1175,11 @@ def write_genome_workbook(result: SampleResult, path: Path, info: RunInfo | None
         else:
             write_hit_table(wb.create_sheet(sheet), chosen)
     write_typing(wb.create_sheet("Typing"), result)
+    # Labels are keyed by id(hit), so judging the engine's own ordering (the
+    # one every other sheet is built from) does not change this sheet's rows.
     write_hit_table(wb.create_sheet("All_hits"), ordered, with_category=True,
                     with_mutation_summary=True,
-                    labels=confident_labels(ordered, confidence.bar_of(result)))
+                    labels=confident_labels(result.hits, confidence.bar_of(result)))
     write_pivot(wb.create_sheet("Pivot"), result, databases)
     wb.save(path)
     return path
@@ -1320,6 +1343,7 @@ def matrix_data(results: Sequence[SampleResult], cats: Sequence[str]):
     classes: dict[str, str] = {}
     for result in results:
         per = cells.setdefault(result.sample, {})
+        bar = confidence.bar_of(result)
         chosen = [h for h in result.hits
                   if h.primary and category(h) in cats and category(h) != AMR]
         if AMR in cats:
@@ -1330,7 +1354,9 @@ def matrix_data(results: Sequence[SampleResult], cats: Sequence[str]):
             if not classes[name] and hit.drug_class:
                 classes[name] = hit.drug_class
             current = per.get(name)
-            if current is None or hit.identity_pct > current.identity_pct:
+            rank = (hit.coverage_pct >= bar.coverage, hit.identity_pct)
+            if current is None or rank > (current.coverage_pct >= bar.coverage,
+                                          current.identity_pct):
                 per[name] = hit
     columns = sorted(classes.items(), key=lambda kv: ((kv[1] or "~").upper(), kv[0].upper()))
     return [(cls, gene) for gene, cls in columns], cells
