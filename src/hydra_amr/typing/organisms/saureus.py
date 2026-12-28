@@ -1401,17 +1401,42 @@ def _describe_lesion(hit: MarkerHit | None, name: str, assembly_seq: dict[str, s
             0, expected_aa)
 
     # Full-length and contiguous: read the open reading frame itself.
-    gene = sequence[lo - 1:hi].upper()
+    #
+    # HYDRA-WIN PATCH 15: read the gene, not the alignment. lo and hi are the
+    # span BLAST aligned, and an alignment routinely stops a base or two short
+    # of either end of a perfectly healthy gene. Translating that span starts
+    # off the start codon and makes len(gene) % 3 meaningless: a 281-residue
+    # blaZ identical to the reference, clipped by one base at the 5' end, was
+    # reported "an indel has shifted the frame" - which reads as a dead
+    # penicillinase, and so as a penicillin-susceptible isolate. The reference
+    # offsets say how far the alignment fell short at each end, so the gene's
+    # own boundaries can be recovered before anything is translated.
+    pad_5 = hit.reference_blocks[0][0] - 1
+    pad_3 = hit.reference_length - hit.reference_blocks[-1][1]
+    if hit.strand == "-":
+        pad_5, pad_3 = pad_3, pad_5
+    gene_lo, gene_hi = lo - pad_5, hi + pad_3
+    clipped = gene_lo < 1 or gene_hi > len(sequence)
+    gene_lo, gene_hi = max(1, gene_lo), min(len(sequence), gene_hi)
+    gene = sequence[gene_lo - 1:gene_hi].upper()
     if hit.strand == "-":
         gene = revcomp(gene)
     protein = translate(gene)
     stop = protein.find("*")
-    if len(gene) % 3:
+    if len(gene) % 3 and not clipped:
         return Lesion(
             "frameshifted",
-            f"{name} aligns over {hit.coverage_pct:.0f}% of {hit.reference} but spans "
-            f"{len(gene)} bases on the contig, not a multiple of three: an indel has "
+            f"{name} aligns over {hit.coverage_pct:.0f}% of {hit.reference} but its "
+            f"{len(gene)} bases on the contig are not a multiple of three, measured "
+            f"from the ends of the gene rather than of the alignment: an indel has "
             f"shifted the frame",
+            0, expected_aa)
+    if len(gene) % 3:
+        return Lesion(
+            "not determined",
+            f"{name} covers {hit.coverage_pct:.0f}% of {hit.reference} but the gene "
+            f"runs off the end of {hit.contig}, so its reading frame could not be "
+            f"read end to end and no frameshift can be asserted",
             0, expected_aa)
     if stop != -1 and stop < expected_aa - 1:
         return Lesion(

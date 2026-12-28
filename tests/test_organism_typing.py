@@ -547,3 +547,133 @@ def test_epec_is_not_called_when_the_shiga_toxin_result_was_not_read():
     # A toxin looked for and not found still gives the EPEC call.
     assert pathotype("none detected").call == "atypical EPEC"
     assert pathotype("stx2a").call == "EHEC"
+
+
+def _sag_marker(name):
+    """One intact, full-length hit for a S. agalactiae panel gene."""
+    from hydra_amr.typing.organisms import sagalactiae
+    from hydra_amr.typing.organisms.strep_common import GeneHit
+
+    spec = {s.name: s for s in sagalactiae.MARKERS}[name]
+    return GeneHit(spec=spec, accession="WP_1", contig="c1", start=1, end=1566,
+                   identity_pct=100.0, coverage_pct=100.0,
+                   ref_len=spec.expect_aa, state="intact", n_hsps=1)
+
+
+def _sag_cps():
+    from hydra_amr.records import TypingResult
+    return TypingResult(scheme="c", call="III", lineage="-", alleles={},
+                        loci_found=1, loci_total=1, note="")
+
+
+def test_hvgA_is_not_denied_in_the_report_that_calls_it_intact():
+    """The CC17 fields used to contradict the allele row beside them.
+
+    hvgA is this panel's direct CC17 marker, screened against COH1 behind a
+    measured identity gap. The CC17 call was made from srr2 alone, and both the
+    CC17_marker field and a note stated flatly that hvgA "is not called by this
+    module" - text written before the hvgA spec existed. So a report could
+    grade hvgA intact at 100% identity over all 522 residues and deny having
+    called it, twice, in the same output.
+    """
+    from hydra_amr.typing.organisms import sagalactiae
+
+    hits = {"hvgA": _sag_marker("hvgA"), "srr2": _sag_marker("srr2")}
+    result = sagalactiae._call_markers(hits, {}, _sag_cps())
+
+    assert "intact" in result.alleles["hvgA"]
+    assert "hvgA" in result.call
+    assert "not called by this module" not in result.alleles["CC17_marker"]
+    assert not any("hvgA is not called" in n for n in result.note.split("; ")), \
+        "the report must not deny a gene it graded intact"
+    assert "hvgA and srr2 are both present" in result.alleles["CC17_marker"]
+
+
+def test_hvgA_alone_supports_cc17_rather_than_arguing_against_it():
+    """hvgA intact with srr2 absent used to read "argues against CC17".
+
+    That is inverted on the one marker that identifies the hypervirulent
+    neonatal-meningitis clone: srr2 is the companion adhesin, hvgA is the
+    hypervirulence and meningeal-tropism marker itself.
+    """
+    from hydra_amr.typing.organisms import sagalactiae
+
+    result = sagalactiae._call_markers(
+        {"hvgA": _sag_marker("hvgA")}, {}, _sag_cps())
+
+    marker = result.alleles["CC17_marker"]
+    assert "argues against CC17" not in marker
+    assert "hvgA is the direct CC17 marker" in marker
+
+
+def test_hvgA_is_still_declared_uncallable_when_it_really_is():
+    """The honesty note must survive for the case it was written for."""
+    from hydra_amr.typing.organisms import sagalactiae
+
+    result = sagalactiae._call_markers(
+        {"srr2": _sag_marker("srr2")}, {"unresolved": ["hvgA"]}, _sag_cps())
+
+    assert any("hvgA is not called" in n for n in result.note.split("; "))
+    assert "could not be called" in result.alleles["CC17_marker"]
+
+
+def _blaZ_fixture():
+    """A healthy 281-residue blaZ: ATG, 280 sense codons, TAA. 846 bp."""
+    import random
+
+    from hydra_amr.typing.organisms import saureus
+
+    random.seed(7)
+    codons = ["GCT", "TTA", "AAA", "GAT", "GAA", "TTT", "GGT", "CAT", "ATT",
+              "AAT", "CCA", "CGT", "TCT", "ACT", "GTT", "TGG", "TAT", "CAA",
+              "ATG", "TGT"]
+    gene = "ATG" + "".join(random.choice(codons) for _ in range(280)) + "TAA"
+    assert len(gene) == 846
+    assert saureus.translate(gene).rstrip("*").find("*") == -1
+    return gene, "CCCGGGAAATTT" + gene + "TTTAAACCCGGG"
+
+
+def _blaZ_hit(reference_blocks, contig_blocks, contig_length):
+    from hydra_amr.typing.organisms.saureus import MarkerHit
+
+    return MarkerHit(name="blaZ", reference="ref:1-846", reference_length=846,
+                     contig="c1", contig_length=contig_length, strand="+",
+                     identity_pct=100.0, coverage_pct=99.9,
+                     reference_blocks=reference_blocks,
+                     contig_blocks=contig_blocks, n_alignments=1)
+
+
+def test_a_healthy_gene_clipped_by_the_aligner_is_not_called_frameshifted():
+    """_describe_lesion translated the alignment span, not the gene.
+
+    An alignment routinely stops a base or two short of either end of a
+    perfectly healthy gene. Translating that span starts off the start codon
+    and makes len(gene) % 3 meaningless, so a blaZ identical to the reference
+    over all 281 residues was reported "an indel has shifted the frame" - which
+    reads as a dead penicillinase, and so as a penicillin-susceptible isolate.
+    """
+    from hydra_amr.typing.organisms import saureus
+
+    _gene, contig = _blaZ_fixture()
+    seqs = {"c1": contig}
+
+    for blocks, span in (((2, 846), (14, 858)),      # one base clipped at 5'
+                         ((1, 845), (13, 857)),      # one base clipped at 3'
+                         ((1, 846), (13, 858))):     # the whole gene
+        hit = _blaZ_hit([blocks], [span], len(contig))
+        lesion = saureus._describe_lesion(hit, "blaZ", seqs, 281)
+        assert lesion.state == "intact", f"{blocks} was called {lesion.state}"
+
+
+def test_a_real_frameshift_is_still_called():
+    """The fix must not cost the signal it was protecting."""
+    from hydra_amr.typing.organisms import saureus
+
+    gene, _contig = _blaZ_fixture()
+    deleted = "CCCGGGAAATTT" + gene[:400] + gene[401:] + "TTTAAACCCGGG"
+    hit = _blaZ_hit([(1, 846)], [(13, 857)], len(deleted))
+
+    lesion = saureus._describe_lesion(hit, "blaZ", {"c1": deleted}, 281)
+
+    assert lesion.state == "frameshifted"
+    assert "ends of the gene rather than of the alignment" in lesion.detail
