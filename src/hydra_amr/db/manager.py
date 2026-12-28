@@ -658,6 +658,16 @@ class DatabaseStore:
         for i, (header, seq) in enumerate(read_fasta(src_prot)):
             if not seq:
                 continue
+            # HYDRA-WIN PATCH 8: every AMRProt sequence ends with its stop
+            # codon, and importing it verbatim made slen the protein length
+            # plus one, so every protein coverage ran low (median 0.31 pp,
+            # worst 3.46 pp; over 0.5 pp on 765 references). That is enough to
+            # read 90% of a reference as PARTIAL where AMRFinderPlus reads
+            # COMPLETE. _lof_reference_fasta already strips it for the same
+            # reason. The isolate's own stop then falls outside the alignment,
+            # which leaves the internal-stop test untouched.
+            if seq.endswith("*"):
+                seq = seq[:-1]
             info = parse_amrprot_header(header)
             seqid = f"afp_{i:06d}"
             famrow = fam.get(info["fam_id"], {})

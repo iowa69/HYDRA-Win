@@ -107,9 +107,24 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
                     negative -perc_identity.
                 tests/test_settings.py pins each of these.
 
-Patches 3 to 6 belong upstream: 3 and 4 are needed by any Hydra that has more
-than Kleborate's sketch, and 5 and 6 by any Hydra that reports AMRFinderPlus or
-gene calls, on Linux too.
+8. db/manager.py - strips the stop codon from each AMRProt sequence at import.
+                All 10160 of them end with "*", so the stored length - which is
+                what every protein coverage is divided by - was the protein
+                length plus one. Checked against the saved amrfinder runs:
+                tet(A) 399 not 400, blaTEM-1 286 not 287, aph(3')-Ia 271 not
+                272, and the coverages then agree residue for residue (tet(A)
+                297/399 = 74.44%, aadA1 203/263 = 77.19%). The bias was under a
+                percentage point on most references but over 0.5 pp on 765 of
+                them, enough to read 90% of a short reference as PARTIAL where
+                AMRFinderPlus reads COMPLETE. It is also the whole of the
+                documented tet(M) 78.4-vs-78.6 disagreement and part of catB3's.
+                _lof_reference_fasta already stripped it for the same reason.
+                NOTE: an existing install keeps the old meta.tsv until the
+                protein database is downloaded again.
+
+Patches 3 to 6 and 8 belong upstream: 3 and 4 are needed by any Hydra that has
+more than Kleborate's sketch, and 5, 6 and 8 by any Hydra that reports
+AMRFinderPlus or gene calls, on Linux too.
 
 The mutation detail that v0.3.0 carried as a local patch is upstream code on
 the vendored branch (pull request #2), with the identical engine, and
