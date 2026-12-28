@@ -362,3 +362,28 @@ def test_a_replicon_plasmidfinder_reports_is_counted(tmp_path):
     # and a coverage the user sets applies to every category.
     assert not calls.judge([hit], calls.AUTOMATIC).confident
     assert excel.tool_bar(excel.PLASMID, calls.Bar(coverage=95.0)).coverage == 95.0
+
+
+def test_a_species_with_no_published_virulence_rule_is_not_scored_zero():
+    """0 means a rule looked and found nothing; it must not mean "no rule".
+
+    VIRULENCE_LOCI is Kleborate's siderophore set and VIRULENCE_RULES covers
+    only Klebsiella and Escherichia, so every other genus was scored on how
+    many Klebsiella loci it had. A Salmonella came out 0, printed above
+    "Virulence genes: 218".
+    """
+    from hydra_amr.typing.lineage import virulence_score
+    from hydra_amr.records import SpeciesCall
+    from hydra_win import excel
+
+    salmonella = SpeciesCall(name="Salmonella enterica", genus="Salmonella")
+    score, basis = virulence_score(salmonella, [])
+    assert score is None
+    assert "no published score" in basis
+    assert excel._score_text(score) == "-"
+
+    # A genus the rule does cover still scores, and 0 from the rule stays 0.
+    klebsiella = SpeciesCall(name="Klebsiella pneumoniae", genus="Klebsiella")
+    score, basis = virulence_score(klebsiella, [])
+    assert score == 0 and basis == "Klebsiella rule"
+    assert excel._score_text(score) == "0"

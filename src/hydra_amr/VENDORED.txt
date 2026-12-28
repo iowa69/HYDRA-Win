@@ -122,6 +122,23 @@ upstream src/hydra_amr over this directory and re-apply these hunks.
                 NOTE: an existing install keeps the old meta.tsv until the
                 protein database is downloaded again.
 
+9. typing/lineage.py  - a genus with no published virulence rule is reported as
+                      not scored, instead of being scored on how many of
+                      Kleborate's loci it has. VIRULENCE_LOCI is Kleborate's
+                      siderophore set (yersiniabactin, colibactin, aerobactin,
+                      salmochelin, rmpADC, rmpA2) and VIRULENCE_RULES covers
+                      only Klebsiella and Escherichia, so every other genus fell
+                      to a count of Klebsiella loci and came out 0. On a real
+                      Salmonella the Summary printed "Virulence score: 0"
+                      directly above "Virulence genes: 218", which reads as
+                      avirulent; iroB and iroC were both in that list, and the
+                      iro locus is salmochelin, one of the six being counted.
+                      virulence_score() now returns None with the basis "not
+                      scored: no published score for this species" when no rule
+                      covers the genus and none of the loci is reported, and
+                      excel._score_text renders None as "-". A score of 0 that a
+                      rule arrived at is untouched and still reads 0.
+
 Patches 3 to 6 and 8 belong upstream: 3 and 4 are needed by any Hydra that has
 more than Kleborate's sketch, and 5, 6 and 8 by any Hydra that reports
 AMRFinderPlus or gene calls, on Linux too.

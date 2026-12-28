@@ -454,6 +454,12 @@ SCORE_LABELS = OrderedDict([
     ("virulence_score_basis", "Virulence score basis"),
 ])
 
+def _score_text(value) -> str:
+    """A score for the headline. None is "not scored for this species"; 0 is a
+    real score a rule arrived at, so the two must not render alike."""
+    return "-" if value is None else str(value)
+
+
 QC_LABELS = OrderedDict([
     ("contigs", "Contigs"), ("total_length", "Total length (bp)"), ("n50", "N50 (bp)"),
     ("n90", "N90 (bp)"), ("largest_contig", "Largest contig (bp)"),
@@ -1112,7 +1118,7 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
     ws.cell(row=2, column=1, value=(
         f"Species: {result.species.name}   |   MLST: {st}   |   "
         f"Resistance score: {scores.get('resistance_score', '-')}   |   "
-        f"Virulence score: {scores.get('virulence_score', '-')}"))
+        f"Virulence score: {_score_text(scores.get('virulence_score'))}"))
     legend_row = 3
     ws.cell(row=legend_row, column=1, value="Cell = % identity of that database's call at the "
                                             "locus (for a mutation: the change itself). "

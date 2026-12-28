@@ -590,7 +590,8 @@ def resistance_score(hits: list[Hit],
     return score, {"esbl": has_esbl, "carbapenemase": has_carb, "colistin": has_col}
 
 
-def virulence_score(species: SpeciesCall, typing: list[TypingResult]) -> tuple[int, str]:
+def virulence_score(species: SpeciesCall,
+                    typing: list[TypingResult]) -> tuple[int | None, str]:
     """Species-aware virulence score from the lineage typing results."""
     present = {t.scheme: t for t in typing}
     locus_present: set[str] = set()
@@ -605,7 +606,17 @@ def virulence_score(species: SpeciesCall, typing: list[TypingResult]) -> tuple[i
     locus_present &= VIRULENCE_LOCI
     rules = VIRULENCE_RULES.get(species.genus)
     if rules is None:
-        # No published rule for this species: fall back to a count of loci found.
+        # HYDRA-WIN PATCH 9: VIRULENCE_LOCI is Kleborate's set of siderophore
+        # loci and VIRULENCE_RULES covers only Klebsiella and Escherichia, so
+        # for any other genus this counted how many Klebsiella loci a
+        # non-Klebsiella isolate had. A Salmonella scored 0, printed in the
+        # Summary directly above "Virulence genes: 218" - an asserted negative
+        # with a number on it, which a reader takes to mean avirulent. Say the
+        # score does not apply instead of answering a question nobody asked of
+        # this species. Where one of the loci really is reported the count
+        # still stands, because then it is evidence about this isolate.
+        if not locus_present:
+            return None, "not scored: no published score for this species"
         return min(len(locus_present), 5), "virulence loci detected"
     for score, required, forbidden in rules:
         if all(locus in locus_present for locus in required) and \
