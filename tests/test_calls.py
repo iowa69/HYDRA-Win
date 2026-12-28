@@ -77,7 +77,7 @@ def test_the_summary_counts_only_confident_genes(tmp_path):
     assert summary["AMR genes (names)"] == "blaSHV-11, blaKPC-2"   # contig order
     assert summary[excel.TO_CHECK_TITLE] == 1
     assert summary[f"{excel.TO_CHECK_TITLE} (names)"] == \
-        "blaTEM-1 (partial: 72.4% of the reference gene)"
+        "blaTEM-1 (partial: 72% of the reference gene)"      # AMRFinderPlus's own figure
     assert "90% identity" in summary["Confident call"]
 
 
@@ -97,10 +97,10 @@ def test_the_hit_tables_say_which_calls_are_confident(tmp_path):
     path = excel.write_genome_workbook(_with_partial_tem(), tmp_path / "g1.xlsx",
                                        excel.RunInfo(app_version="test"),
                                        databases=("ncbi", "protein", "card"))
-    rows = {(r["Gene"], r["Database"]): r for r in _table(load_workbook(path)["AMR_genes"])}
+    rows = {(r["Gene"], r["Database"]): r for r in _table(load_workbook(path)["All_hits"])}
     assert rows["blaKPC-2", "ncbi"]["Confident call"] == "confident"
     assert rows["blaTEM-1", "ncbi"]["Confident call"] == \
-        "check: partial: 72.4% of the reference gene"
+        "check: partial: 72% of the reference gene"
     assert rows["KPC-2", "card"]["Confident call"] == "-"                    # redundant: the KPC locus is judged once
 
 
@@ -114,7 +114,7 @@ def test_the_cumulative_summary_lists_what_to_check(tmp_path):
                                            excel.RunInfo(app_version="test"))
     rows = {r["Assembly"]: r for r in _table(load_workbook(path)["Summary"])}
     assert rows["g1"]["AMR genes (n)"] == 2
-    assert rows["g1"][excel.TO_CHECK_TITLE] == "blaTEM-1 (partial: 72.4% of the reference gene)"
+    assert rows["g1"][excel.TO_CHECK_TITLE] == "blaTEM-1 (partial: 72% of the reference gene)"
     assert rows["g2"][excel.TO_CHECK_TITLE] in ("", None)
 
 
@@ -267,7 +267,7 @@ def test_drug_classes_follow_only_the_counted_genes():
 
 def test_the_gene_sheet_says_why_a_gene_is_not_counted(tmp_path):
     path, _ = _summary(tmp_path, _with_megares_only())
-    rows = {(r["Gene"], r["Database"]): r for r in _table(load_workbook(path)["AMR_genes"])}
+    rows = {(r["Gene"], r["Database"]): r for r in _table(load_workbook(path)["AMR_to_check"])}
     assert rows["ACRA", "megares"]["Confident call"] == \
         "not counted: AMRFinderPlus does not report this gene"
 

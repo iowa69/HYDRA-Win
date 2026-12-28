@@ -66,7 +66,17 @@ def reported_by_amrfinderplus(hits: Sequence[Hit]) -> bool:
     3-10 (docs/amrfinder_comparison.md). So a gene is counted only where the
     protein search, which applies AMRFinderPlus's own rules, calls it too.
     """
-    return any(h.database == AMRFINDERPLUS and h.method in GENE_METHODS for h in hits)
+    return amrfinderplus_call(hits) is not None
+
+
+def amrfinderplus_call(hits: Sequence[Hit]) -> Hit | None:
+    """The AMRFinderPlus protein search's gene call among *hits* (one locus), or None.
+
+    It is the call a counted gene is named, judged and shown by, whichever
+    database was made primary, so one gene has one name on every sheet.
+    """
+    found = [h for h in hits if h.database == AMRFINDERPLUS and h.method in GENE_METHODS]
+    return max(found, key=lambda h: (h.primary, h.coverage_pct, h.identity_pct), default=None)
 
 
 RULE_TEXT = (f"a gene counts as detected only if one database at its locus matches it at "

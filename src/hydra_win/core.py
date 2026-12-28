@@ -22,6 +22,7 @@ from hydra_amr.db.manager import DatabaseStore
 from hydra_amr.db.registry import DATABASES
 from hydra_amr.pipeline import Pipeline, RunOptions
 from hydra_amr.records import SampleResult
+from hydra_amr.typing.lineage import esbl_alleles
 from hydra_amr.utils import HydraError, cpu_count
 
 from . import (APP_NAME, UPSTREAM_COMMIT, UPSTREAM_URL, __version__, calls, databases, excel,
@@ -625,6 +626,7 @@ def _analyse(rt, inputs, outdir: Path, cumulative: bool, settings: Settings, off
             winsafe.add_listener(tracker)
             try:
                 [result] = pipeline.run({genome.name: genome.path}, {}, workdir / f"g{index}")
+                excel.score_counted_genes(result, esbl_alleles(store.root))
                 step(start + 0.95 * span, f"writing {genome.name}.xlsx")
                 path = outdir / genome.name / f"{genome.name}.xlsx"
                 excel.write_genome_workbook(result, path, info, databases=databases.SCREEN)

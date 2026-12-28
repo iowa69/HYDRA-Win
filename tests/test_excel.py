@@ -93,10 +93,10 @@ def test_genome_workbook(tmp_path):
     assert wb.sheetnames == list(excel.GENOME_SHEETS)
 
     amr = _table(wb["AMR_genes"])
-    assert {r["Gene"] for r in amr} == {"blaKPC-2", "KPC-2", "blaSHV-11"}
+    assert {r["Gene"] for r in amr} == {"blaKPC-2", "blaSHV-11"}  # one row per gene
     kpc = next(r for r in amr if r["Gene"] == "blaKPC-2")
     assert (kpc["Contig"], kpc["Start"], kpc["End"], kpc["Strand"]) == ("plasmid_A", 1000, 1881, "+")
-    assert kpc["Database"] == "ncbi" and kpc["Identity (%)"] == 100.0
+    assert kpc["Database"] == "protein" and kpc["Identity (%)"] == 100.0
     assert kpc["Drug class"] == "BETA-LACTAM"
     shv = next(r for r in amr if r["Gene"] == "blaSHV-11")
     assert shv["Strand"] == "-"
@@ -182,7 +182,7 @@ def test_cumulative_workbook(tmp_path):
     by_name = {r["Assembly"]: r for r in matrix}
     assert by_name["g1"]["blaKPC-2"] == 100.0
     assert by_name["g2"]["blaKPC-2"] is None
-    assert by_name["g1"]["Genes (n)"] == 2 and by_name["g2"]["Genes (n)"] == 1
+    assert by_name["g1"]["AMR genes (n)"] == 2 and by_name["g2"]["AMR genes (n)"] == 1
     assert "KPC-2" not in by_name["g1"]  # redundant calls stay out of matrices
     ws = wb["AMR_matrix"]
     header = [c.value for c in ws[2]]

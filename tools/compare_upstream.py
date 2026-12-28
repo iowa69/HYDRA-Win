@@ -16,9 +16,9 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-GENOME_SHEETS = ("Summary", "AMR_genes", "Point_mutations", "Virulence", "Plasmids",
+GENOME_SHEETS = ("Summary", "AMR_genes", "AMR_to_check", "Point_mutations", "Virulence", "Plasmids",
                  "Typing", "All_hits", "Pivot")
-CUMULATIVE_SHEETS = ("Summary", "AMR_matrix", "Mutations_matrix", "Virulence_matrix",
+CUMULATIVE_SHEETS = ("Summary", "AMR_matrix", "AMR_to_check", "Mutations_matrix", "Virulence_matrix",
                      "Plasmids_matrix", "Typing_matrix", "All_hits")
 #: Where the Typing sheet's header row sits (title and explanation above it).
 TYPING_HEADER_ROW = 4

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -21,6 +21,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from hydra_amr.records import Hit, SampleResult, TypingResult
+from hydra_amr.typing.lineage import resistance_score
 from hydra_amr.typing.organisms import _hinf_nmen_common as capsule_wording
 from hydra_amr.typing.organisms import registry as organisms
 
@@ -37,11 +38,11 @@ OTHER = "Other"
 CATEGORY_ORDER = (AMR, STRESS, MUTATION, VIRULENCE, PLASMID, TYPING, OTHER)
 
 #: Per-genome sheet names, in workbook order.
-GENOME_SHEETS = ("Summary", "AMR_genes", "Point_mutations", "Virulence", "Plasmids",
+GENOME_SHEETS = ("Summary", "AMR_genes", "AMR_to_check", "Point_mutations", "Virulence", "Plasmids",
                  "Typing", "All_hits", "Pivot")
 #: Cumulative workbook sheet names, in workbook order.
-CUMULATIVE_SHEETS = ("Summary", "AMR_matrix", "Mutations_matrix", "Virulence_matrix",
-                     "Plasmids_matrix", "Typing_matrix", "All_hits")
+CUMULATIVE_SHEETS = ("Summary", "AMR_matrix", "AMR_to_check", "Mutations_matrix",
+                     "Virulence_matrix", "Plasmids_matrix", "Typing_matrix", "All_hits")
 
 MUTATION_METHODS = ("POINTX", "POINTN", "POINTP", "POINTR", "DISRUPTX", "SUSCEPTIBLEX")
 
@@ -354,8 +355,13 @@ def _autosize(ws: Worksheet, minimum: int = 6, maximum: int = 60,
 
 def write_hit_table(ws: Worksheet, hits: Sequence[Hit], *, leading: Sequence[tuple[str, object]] = (),
                     with_category: bool = False, mutations: bool = False,
-                    with_mutation_summary: bool = False) -> int:
+                    with_mutation_summary: bool = False,
+                    labels: dict[int, str] | None = None) -> int:
     """Write *hits* as a filterable table. Returns the number of data rows.
+
+    ``labels`` gives each hit's Confident call cell by id(); without it they are
+    judged here, which needs every hit of the sample (a locus is judged from all
+    the calls made on it).
 
     ``mutations`` puts the Point_mutations columns (what changed, where, what it
     means) first; ``with_mutation_summary`` adds a one-line description of each
@@ -364,7 +370,7 @@ def write_hit_table(ws: Worksheet, hits: Sequence[Hit], *, leading: Sequence[tup
     plain = [item[0] if isinstance(item, tuple) else item for item in hits]
     # A sheet with no AMR hit (Virulence, Plasmids, Point_mutations) would show
     # the verdict column empty on every row: leave it out there.
-    judged = any(category(h) == AMR for h in plain)
+    judged = labels is not None or any(category(h) == AMR for h in plain)
 
     def kept(attr: str) -> bool:
         return not (mutations and attr in _MUTATION_RAW_SKIP) and (attr != "_confident" or judged)
@@ -377,7 +383,8 @@ def write_hit_table(ws: Worksheet, hits: Sequence[Hit], *, leading: Sequence[tup
               + mutation_titles + [t for t, _ in raw])
     _write_header(ws, 1, titles)
     identity_col = titles.index("Identity (%)") + 1
-    labels = confident_labels(plain)
+    if labels is None:
+        labels = confident_labels(plain)
     row = 1
     for item in hits:
         hit, lead_values = (item if isinstance(item, tuple) else (item, ()))
@@ -474,8 +481,55 @@ OTHER_TITLE = "AMR genes in other catalogues only (not counted)"
 
 def amr_verdicts(hits: Sequence[Hit]) -> list[tuple["Locus", confidence.Verdict]]:
     """Every primary AMR gene locus among *hits* (one sample), judged once."""
-    return [(lc, confidence.judge(lc.calls)) for lc in group_loci(list(hits))
-            if lc.primary.primary and lc.category == AMR]
+    out = []
+    for lc in group_loci(list(hits)):
+        if lc.primary.primary and lc.category == AMR:
+            # The call shown is judged first: a stop codon the protein search
+            # found must not be outvoted by a nucleotide match made primary.
+            shown = lc.shown
+            out.append((lc, confidence.judge([shown] + [c for c in lc.calls if c is not shown])))
+    return out
+
+
+def verdict_text(locus: "Locus", verdict: confidence.Verdict) -> str:
+    """The Confident call cell of one AMR locus."""
+    if not confidence.reported_by_amrfinderplus(locus.calls):
+        return confidence.NOT_COUNTED
+    if verdict.confident:
+        return "confident" + (f" ({verdict.evidence})" if verdict.evidence else "")
+    return f"check: {verdict.reason}"
+
+
+def amr_rows(result: SampleResult) -> tuple[list[Hit], list[Hit], dict[int, str]]:
+    """(counted genes, everything not counted, id -> Confident call cell).
+
+    One row per locus, under the name and with the figures of the call it is
+    reported by. The redundant calls on each locus are on All_hits and Pivot.
+    """
+    counted, check, other, labels = [], [], [], {}
+    for locus, verdict in amr_verdicts(result.hits):
+        row = replace(locus.shown, primary=True)
+        labels[id(row)] = verdict_text(locus, verdict)
+        if not confidence.reported_by_amrfinderplus(locus.calls):
+            other.append(row)
+        else:
+            (counted if verdict.confident else check).append(row)
+    return sort_hits(counted), sort_hits(check) + sort_hits(other), labels
+
+
+def score_counted_genes(result: SampleResult, known_esbl: frozenset[str] = frozenset()) -> None:
+    """Rest the resistance score on the genes the Summary counts.
+
+    Upstream scores every primary hit, so a fragment of blaKPC listed "to check"
+    still read "Carbapenemase: yes". Mutations keep upstream's own rule.
+    """
+    counted, _, _ = amr_rows(result)
+    rest = [h for h in result.hits if h.primary and category(h) != AMR]
+    score, flags = resistance_score(counted + rest, known_esbl)
+    result.scores["resistance_score"] = score
+    for name in ("esbl", "carbapenemase"):
+        result.scores[f"has_{name}"] = flags[name]
+    result.scores["has_colistin_resistance"] = flags["colistin"]
 
 
 def confident_labels(hits: Sequence[Hit]) -> dict[int, str]:
@@ -486,13 +540,7 @@ def confident_labels(hits: Sequence[Hit]) -> dict[int, str]:
     out: dict[int, str] = {}
     for sample_hits in by_sample.values():
         for locus, verdict in amr_verdicts(sample_hits):
-            if not confidence.reported_by_amrfinderplus(locus.calls):
-                text = confidence.NOT_COUNTED
-            elif verdict.confident:
-                text = "confident" + (f" ({verdict.evidence})" if verdict.evidence else "")
-            else:
-                text = f"check: {verdict.reason}"
-            out[id(locus.primary)] = text
+            out[id(locus.primary)] = verdict_text(locus, verdict)
         for hit in sample_hits:
             if not hit.primary and category(hit) == AMR:
                 out[id(hit)] = "-"   # judged with the primary call on its locus
@@ -506,7 +554,7 @@ def _counted_verdicts(result: SampleResult):
 
 
 def _confident_amr(result: SampleResult) -> set[int]:
-    return {id(lc.primary) for lc, v in _counted_verdicts(result) if v.confident}
+    return {id(lc.shown) for lc, v in _counted_verdicts(result) if v.confident}
 
 
 def other_catalogue_genes(result: SampleResult) -> list[str]:
@@ -526,10 +574,11 @@ def primary_genes(result: SampleResult, cat: str) -> list[str]:
     others are in :func:`amr_to_check`.
     """
     seen: "OrderedDict[str, None]" = OrderedDict()
-    hits = sort_hits(h for h in result.hits if h.primary and category(h) == cat)
     if cat == AMR:
         keep = _confident_amr(result)
-        hits = [h for h in hits if id(h) in keep]
+        hits = sort_hits(h for h in result.hits if id(h) in keep)
+    else:
+        hits = sort_hits(h for h in result.hits if h.primary and category(h) == cat)
     for hit in hits:
         seen.setdefault(named(hit), None)
     return list(seen)
@@ -543,7 +592,7 @@ def named(hit: Hit) -> str:
 
 def amr_to_check(result: SampleResult) -> list[str]:
     """'blaTEM-1 (partial: 72.4% of the reference gene)' for each AMR gene below the bar."""
-    reasons = {id(lc.primary): v.reason for lc, v in _counted_verdicts(result)
+    reasons = {id(lc.shown): v.reason for lc, v in _counted_verdicts(result)
                if not v.confident}
     seen: "OrderedDict[str, None]" = OrderedDict()
     for hit in sort_hits(h for h in result.hits if id(h) in reasons):
@@ -562,9 +611,9 @@ def amr_classes(result: SampleResult) -> list[str]:
     qnr gene present); one in a gene cut by a contig end does not.
     """
     keep = _confident_amr(result)
-    return sorted({h.drug_class for h in result.hits if h.primary and h.drug_class and (
-        (category(h) == AMR and id(h) in keep)
-        or (category(h) == MUTATION and not is_contig_end(h)))})
+    return sorted({h.drug_class for h in result.hits if h.drug_class and (
+        id(h) in keep
+        or (h.primary and category(h) == MUTATION and not is_contig_end(h)))})
 
 
 def typing_label(scheme: str) -> str:
@@ -920,6 +969,13 @@ class Locus:
     def category(self) -> str:
         return category(self.primary)
 
+    @property
+    def shown(self) -> Hit:
+        """The call this locus is named and judged by (see calls.amrfinderplus_call)."""
+        if self.category != AMR:
+            return self.primary
+        return confidence.amrfinderplus_call(self.calls) or self.primary
+
 
 def _overlap(a: Hit, b: Hit) -> bool:
     lo_a, hi_a = sorted((a.start, a.end))
@@ -988,10 +1044,13 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
     ws.cell(row=legend_row, column=col + 1, value="italic = partial coverage").font = PARTIAL_FONT
 
     header_row = 5
-    titles = (["Category", "Drug class", "Gene"] + db_columns +
+    lead = ["Category", "Drug class", "Gene", "Confident call"]
+    first_db = len(lead) + 1
+    verdicts = {id(lc.primary): verdict_text(lc, v) for lc, v in amr_verdicts(hits)}
+    titles = (lead + db_columns +
               ["Best identity (%)", "Coverage (%)", "Databases", "Location"])
     _write_header(ws, header_row, titles)
-    for c in range(4, 4 + len(db_columns)):
+    for c in range(first_db, first_db + len(db_columns)):
         ws.cell(row=header_row, column=c).alignment = Alignment(
             horizontal="center", vertical="bottom", text_rotation=90)
     ws.row_dimensions[header_row].height = 80
@@ -999,10 +1058,11 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
     row = header_row
     for locus in loci:
         row += 1
-        p = locus.primary
+        p = locus.shown
         cat = locus.category
         cat_fill = _fill(CATEGORY_COLOURS[cat])
-        for c, value in enumerate((cat, p.drug_class or "-", label(p)), start=1):
+        for c, value in enumerate((cat, p.drug_class or "-", label(p),
+                                   verdicts.get(id(locus.primary), "")), start=1):
             cell = ws.cell(row=row, column=c, value=_clean(value))
             cell.fill = cat_fill
             cell.border = CELL_BORDER
@@ -1012,7 +1072,7 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
             if current is None or call.identity_pct > current.identity_pct:
                 best_by_db[call.database] = call
         for offset, name in enumerate(db_columns):
-            cell = ws.cell(row=row, column=4 + offset)
+            cell = ws.cell(row=row, column=first_db + offset)
             cell.border = CELL_BORDER
             call = best_by_db.get(name)
             if call is None:
@@ -1033,7 +1093,7 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
                 cell.font = font
             if cat != MUTATION and call.gene != p.gene:
                 cell.comment = Comment(f"{name}: {call.gene}", "HYDRA-Win")
-        tail_col = 4 + len(db_columns)
+        tail_col = first_db + len(db_columns)
         best = max(locus.calls, key=lambda h: h.identity_pct)
         strand = p.strand or "+"
         where = f"{p.sequence}:{min(p.start, p.end)}-{max(p.start, p.end)} ({strand})"
@@ -1049,13 +1109,14 @@ def write_pivot(ws: Worksheet, result: SampleResult, databases: Sequence[str]) -
                                else identity_colour(best.identity_pct))
 
     ws.freeze_panes = ws.cell(row=header_row + 1, column=4)
+    ws.column_dimensions["D"].width = 34
     ws.auto_filter.ref = f"A{header_row}:{get_column_letter(len(titles))}{max(row, header_row)}"
     ws.column_dimensions["A"].width = 16
     ws.column_dimensions["B"].width = 28
     ws.column_dimensions["C"].width = 26
-    for c in range(4, 4 + len(db_columns)):
+    for c in range(first_db, first_db + len(db_columns)):
         ws.column_dimensions[get_column_letter(c)].width = 7
-    tail_col = 4 + len(db_columns)
+    tail_col = first_db + len(db_columns)
     for offset, width in enumerate((10, 10, 10, 40)):
         ws.column_dimensions[get_column_letter(tail_col + offset)].width = width
     return len(loci)
@@ -1072,12 +1133,18 @@ def write_genome_workbook(result: SampleResult, path: Path, info: RunInfo | None
     ws.title = "Summary"
     write_genome_summary(ws, result, info)
     ordered = sort_hits(result.hits)
+    counted, left_out, labels = amr_rows(result)
     for sheet, cats in SHEET_CATEGORIES.items():
         chosen = [h for h in ordered if category(h) in cats]
-        if sheet == "Point_mutations":
+        if sheet == "AMR_genes":
+            stress = [h for h in chosen if category(h) == STRESS and h.primary]
+            write_hit_table(wb.create_sheet(sheet), counted + stress, with_category=True,
+                            labels=labels)
+            write_hit_table(wb.create_sheet("AMR_to_check"), left_out, labels=labels)
+        elif sheet == "Point_mutations":
             write_hit_table(wb.create_sheet(sheet), chosen, mutations=True)
         else:
-            write_hit_table(wb.create_sheet(sheet), chosen, with_category=(sheet == "AMR_genes"))
+            write_hit_table(wb.create_sheet(sheet), chosen)
     write_typing(wb.create_sheet("Typing"), result)
     write_hit_table(wb.create_sheet("All_hits"), ordered, with_category=True,
                     with_mutation_summary=True)
@@ -1235,14 +1302,20 @@ def _scheme_title(results: Sequence[SampleResult], scheme: str) -> str:
 
 
 def matrix_data(results: Sequence[SampleResult], cats: Sequence[str]):
-    """(columns, cells): columns are (drug class, gene); cells[sample][gene] = best hit."""
+    """(columns, cells): columns are (drug class, gene); cells[sample][gene] = best hit.
+
+    AMR columns hold only the genes the Summary counts, under the same names;
+    the rest are on the AMR_to_check sheet.
+    """
     cells: dict[str, dict[str, Hit]] = {}
     classes: dict[str, str] = {}
     for result in results:
         per = cells.setdefault(result.sample, {})
-        for hit in result.hits:
-            if not hit.primary or category(hit) not in cats:
-                continue
+        chosen = [h for h in result.hits
+                  if h.primary and category(h) in cats and category(h) != AMR]
+        if AMR in cats:
+            chosen += amr_rows(result)[0]
+        for hit in chosen:
             name = label(hit)
             classes.setdefault(name, hit.drug_class or "")
             if not classes[name] and hit.drug_class:
@@ -1257,7 +1330,9 @@ def matrix_data(results: Sequence[SampleResult], cats: Sequence[str]):
 def write_matrix(ws: Worksheet, results: Sequence[SampleResult], cats: Sequence[str],
                  title: str) -> int:
     columns, cells = matrix_data(results, cats)
-    lead = ["Assembly", "Species", "ST", "Genes (n)"]
+    # The AMR count is the Summary's own, so the two can never disagree; the
+    # stress genes beside them have columns but are not resistance genes.
+    lead = ["Assembly", "Species", "ST", "AMR genes (n)" if AMR in cats else "Genes (n)"]
     first = len(lead) + 1
     # Row 1: drug class above each gene; row 2: the header proper.
     for c, label in enumerate(lead, start=1):
@@ -1276,7 +1351,8 @@ def write_matrix(ws: Worksheet, results: Sequence[SampleResult], cats: Sequence[
     mutation = MUTATION in cats
     for r, result in enumerate(results, start=3):
         per = cells.get(result.sample, {})
-        lead_values = [result.sample, result.species.name, result.mlst.sequence_type, len(per)]
+        count = category_counts(result)[AMR] if AMR in cats else len(per)
+        lead_values = [result.sample, result.species.name, result.mlst.sequence_type, count]
         for c, value in enumerate(lead_values, start=1):
             cell = ws.cell(row=r, column=c, value=_clean(value))
             cell.border = CELL_BORDER
@@ -1429,6 +1505,14 @@ def write_cumulative_workbook(results: Sequence[SampleResult], path: Path,
             write_mutation_matrix(wb.create_sheet(sheet), results, sheet.replace("_", " "))
         else:
             write_matrix(wb.create_sheet(sheet), results, cats, sheet.replace("_", " "))
+        if sheet == "AMR_matrix":
+            rows_left, labels = [], {}
+            for result in results:
+                _, left_out, own = amr_rows(result)
+                labels.update(own)
+                rows_left += [(hit, (result.sample,)) for hit in left_out]
+            write_hit_table(wb.create_sheet("AMR_to_check"), rows_left,
+                            leading=(("Assembly", None),), labels=labels)
 
     write_typing_matrix(wb.create_sheet("Typing_matrix"), results)
 
